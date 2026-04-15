@@ -17,8 +17,8 @@ services:
     environment:
       - EMBY_SERVER_URL=http://emby:8096
       - EMBY_API_KEY=your-api-key-here
-      - EMBY_USERNAME=optional-username
-      - EMBY_PASSWORD=optional-password
+      - EMBY_USERNAME=your-emby-username
+      - EMBY_PASSWORD=your-emby-password
     volumes:
       - ./logs:/app/logs
     depends_on:
@@ -32,6 +32,8 @@ networks:
 ```
 
 That's the entire WatchParty container. No GPU access needed.
+
+**Note on credentials:** both the API key **and** a username/password are required. Emby only serves HLS streams to authenticated user sessions — the API key alone isn't enough. Create a dedicated Emby user for WatchParty so you can scope library permissions and revoke it independently of your personal account.
 
 ## Emby container — hardware acceleration setup
 

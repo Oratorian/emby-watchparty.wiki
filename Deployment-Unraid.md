@@ -28,8 +28,8 @@ WatchParty itself needs no GPU access. Install via Community Applications, or ad
 |---|---|
 | `EMBY_SERVER_URL` | `http://192.168.1.10:8096` (your Emby container IP) |
 | `EMBY_API_KEY` | your Emby API key |
-| `EMBY_USERNAME` | optional |
-| `EMBY_PASSWORD` | optional |
+| `EMBY_USERNAME` | your Emby username (required — Emby serves streams only to authenticated user sessions) |
+| `EMBY_PASSWORD` | your Emby password (required) |
 
 **Paths:**
 | Container Path | Host Path |

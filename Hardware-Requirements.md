@@ -1,8 +1,17 @@
 # Hardware Requirements
 
-Emby WatchParty capacity is limited by the **Emby server's** transcoding hardware, not by the watch-party app itself. Every concurrent user gets their own independent ffmpeg transcode. This page helps you figure out how many users your hardware can realistically support.
+Emby WatchParty capacity is limited by the **Emby server's** transcoding hardware, not by the watch-party app itself. How many concurrent users your hardware can support depends on which version you're running:
+
+- **1.x (current release):** one shared transcode serves the whole party. Capacity is bounded by "can my server transcode one stream?" rather than by user count.
+- **2.0-Rework (in progress):** each user gets an independent ffmpeg transcode on the Emby server, so capacity scales linearly with user count.
+
+The numbers below cover both architectures so you can plan for whichever you're deploying.
 
 ## TL;DR — what hardware do I need?
+
+**For 1.x (shared transcode):** any hardware that can transcode a single stream is enough. The party size doesn't multiply the transcode cost. Capacity is limited by the source bitrate and the single-stream ceiling of your encoder.
+
+**For 2.0-Rework (per-user transcodes):**
 
 | Users | Hardware path |
 |---|---|
@@ -11,15 +20,24 @@ Emby WatchParty capacity is limited by the **Emby server's** transcoding hardwar
 | 6–10 users | Decent hardware encoder (Intel 10th gen+ iGPU, NVIDIA GTX 1660+, Arc A310+, Apple Silicon). |
 | 10+ users | Dedicated encoder card (Arc A310/A380, NVIDIA T400/T600, or patched consumer NVENC). |
 
-## Why every user = one transcode
+## Shared transcode vs per-user transcode
 
-Unlike Emby's built-in web player (which can share a transcode between users in some configurations), WatchParty uses **per-user transcodes**. Each user gets:
+### 1.x — shared transcode
+
+All users in a party consume the **same** HLS segments from a single `PlaySessionId`. Emby runs one ffmpeg process, produces one set of segments, and WatchParty serves them to every connected viewer. This is cheap on the server — 5 users cost the same as 1 user in terms of transcoding.
+
+The tradeoff: everyone in the party is locked to the same audio track, subtitle track, and quality setting. When one user seeks, it affects the whole party (by design — it's a watch party). It also has a known race condition where concurrent seeks on the shared `PlaySessionId` can cause Emby to spawn overlapping ffmpeg processes with conflicting segment output. This is the main reason 2.0 moved to per-user transcodes.
+
+### 2.0-Rework — per-user transcodes
+
+Each user gets:
 
 - Their own Emby `PlaySessionId`
 - Their own ffmpeg process on the Emby server
 - Their own HLS segment directory
+- Independent choice of audio track, subtitle track, and quality preset
 
-This is required for reliable drift correction and independent quality/audio/subtitle selection. It also means capacity scales linearly — 3 users = 3 ffmpeg processes.
+Capacity now scales linearly with users — 3 users = 3 ffmpeg processes running concurrently. In exchange you get the silent per-user stream change (`change_streams`) without disturbing other users, clean seek behavior with no race conditions, and the late-joiner vote flow for alignment guarantees.
 
 ## Why `EnableAutoStreamCopy=false` matters
 

@@ -6,7 +6,11 @@ Frequently-asked questions about Emby WatchParty.
 
 ### Do all users need an Emby account?
 
-No. Only the person running WatchParty needs an Emby API key. Other users just need a browser and the WatchParty URL. They don't authenticate against Emby at all — WatchParty proxies everything.
+No. Only the person running WatchParty needs Emby credentials — specifically **both an API key and a username/password**. The API key is used for administrative calls (library browsing, item lookup), but Emby only serves HLS streams to authenticated user sessions, which is why WatchParty also needs the username/password to acquire an access token.
+
+Once WatchParty has those credentials configured in `.env`, other users just need a browser and the WatchParty URL. They don't authenticate against Emby at all — WatchParty proxies every stream using the configured user's session.
+
+Practical effect: create a dedicated Emby user for WatchParty (separate from your personal account) so library access permissions can be scoped and you can revoke it independently if needed.
 
 ### Does Emby need to be exposed to the internet?
 
@@ -27,11 +31,16 @@ WatchParty is for "I want to watch a movie with friends who aren't on my server"
 
 ### How many users can I support?
 
-Depends entirely on your Emby server's hardware. See [Hardware Requirements](Hardware-Requirements) for detailed numbers. Short version:
+Depends on which version you're running **and** your Emby server's hardware.
+
+**1.x (current release, shared transcode):** capacity is bounded by "can my server transcode one stream?" — the whole party consumes the same HLS segments from a single ffmpeg process. 5 users cost the same as 1. Any hardware that can transcode one stream can host a party of any size, as long as network bandwidth to your viewers holds up.
+
+**2.0-Rework (per-user transcodes):** capacity scales linearly with user count. Rough numbers:
 
 - **With hardware encoding (QSV/NVENC/VAAPI):** 4–10+ users comfortably on most modern hardware
 - **Software-only:** 2–6 users depending on CPU tier and content bitrate
-- **The watch-party app itself is not a bottleneck** — it just passes through HLS traffic
+
+In both versions, the watch-party app itself is not a bottleneck — it just passes through HLS traffic. See [Hardware Requirements](Hardware-Requirements) for detailed numbers.
 
 ### Why does WatchParty use more CPU than Emby's web player?
 
@@ -41,15 +50,20 @@ On hardware-accelerated setups, the cost is near-zero. On software-only setups, 
 
 ### Does every user count as a full Emby transcode?
 
-Yes. In WatchParty 2.0 (and in 1.x after the `EnableAutoStreamCopy=false` fix), every user gets their own independent ffmpeg process on the Emby server. This is deliberate — it's the only way to guarantee reliable seeking without introducing race conditions between users.
+**Depends on the version.**
 
-Practical effect: if you have 5 users in a party, Emby runs 5 concurrent ffmpeg transcodes. Plan hardware accordingly.
+- **1.x (current release):** no. All users in a party share a single transcode and the same HLS segments. 5 users cost the same as 1 user in transcoding terms.
+- **2.0-Rework:** yes. Each user gets their own `PlaySessionId` and their own ffmpeg process on the Emby server. 5 users = 5 concurrent transcodes.
+
+The move to per-user transcodes in 2.0 is deliberate — it eliminates a race condition where concurrent seeks on the shared `PlaySessionId` could cause Emby to spawn overlapping ffmpeg processes, producing corrupted segments. The tradeoff is higher aggregate CPU load, which is why hardware acceleration matters more in 2.0.
 
 ### Can two users share a transcode to save CPU?
 
-Not in the current architecture. WatchParty 1.x used shared transcodes and discovered race conditions when multiple users seek at the same time — concurrent seeks on a shared `PlaySessionId` caused Emby to spawn overlapping ffmpeg processes writing to the same temp directory, producing corrupted segments and playback glitches.
+**In 1.x:** yes, by design. The whole party shares one transcode. This is cheap on the server but forces everyone to the same audio/subtitle/quality settings and has the concurrent-seek race condition.
 
-The 2.0 rewrite uses per-user transcodes to eliminate this class of bugs entirely. The tradeoff is higher aggregate CPU load, which is why we recommend hardware acceleration.
+**In 2.0:** no. Per-user transcodes are a deliberate architectural choice to eliminate the seek race and allow independent quality/audio/subtitle selection per user. The tradeoff is higher aggregate CPU load, which is why hardware acceleration becomes important.
+
+If you want the shared-transcode behavior (cheaper server, locked-together settings) stay on 1.x. If you want independent per-user streams and clean seek handling, use 2.0 once it's released.
 
 ### Is Emby Premiere required?
 
@@ -89,7 +103,7 @@ Yes. The first user to arrive creates a party and gets a 5-character room code. 
 
 ### Is there a chat feature?
 
-Yes, built-in chat in every party. No moderation beyond kicking users (party creator only).
+Yes, built-in chat in every party. No moderation controls in the current release — anyone in the party can post, and there's no kick/ban/mute functionality. Keep the party code private to people you trust.
 
 ### Can we watch anything my Emby server has?
 
@@ -103,7 +117,14 @@ If you need 4K HDR for a small group and everyone's on Safari, you could theoret
 
 ### Can I skip intro/credits?
 
-Not directly. If your Emby has chapter markers, users can use the video player's chapter controls. Automatic intro detection is an Emby feature, not a WatchParty feature.
+Yes. WatchParty has a "Skip Intro" button that appears as a CSS overlay on the video during the intro segment. The button uses Emby's intro detection data (chapter markers / intro timestamps) to know when to show itself and where to seek to. It was introduced around v1.4 and is one of the reasons WatchParty needs an Emby API key — the intro/chapter metadata is fetched via the authenticated API, not the public HLS endpoint.
+
+Requirements:
+
+- Your Emby server needs intro/chapter data for the content. For shows using plugins like [Intro Skipper](https://github.com/ConfusedPolarBear/intro-skipper) (Jellyfin) or Emby's built-in chapter extraction, this data is generated automatically.
+- The file needs actual chapter markers or intro start/end markers. Raw untagged files won't show the button because there's no data to trigger it.
+
+If the button doesn't appear when you expect it to, check Emby's item details — if Emby doesn't know where the intro is, WatchParty can't either.
 
 ### Does it work on mobile?
 
@@ -127,7 +148,16 @@ Your seek is broadcast to everyone. In 2.0 each user's independent transcode han
 
 ### Can we watch TV shows with auto-next-episode?
 
-Currently no — WatchParty is one-movie-at-a-time. Manual episode selection at the end of each one.
+Yes. WatchParty has an **autoplay** toggle (sometimes called "binge mode") that automatically queues and plays the next episode in the library when the current one ends. Added around v1.4/1.5.
+
+How it works:
+
+- Toggle **Autoplay: ON** in the party UI
+- When the video reaches its end, a countdown overlay appears showing the next episode
+- If nobody cancels, the next episode auto-loads and starts playing for everyone in the party
+- Cancel mid-countdown with the **Cancel** button to stay on the current video or pick something else manually
+
+Autoplay uses Emby's library data to find the next item in sequence, so it works best for properly tagged TV shows where Emby knows the season/episode order. Movies and untagged content will stop at the end as expected (nothing to queue).
 
 ## Bugs and edge cases
 
