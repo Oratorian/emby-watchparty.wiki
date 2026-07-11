@@ -1,6 +1,29 @@
 # Deployment: Unraid
 
-This page covers deploying Emby WatchParty on Unraid, with specific attention to making hardware encoding available to the Emby container.
+This page covers deploying Emby Watch Party 2.0 on Unraid, with
+specific attention to making hardware encoding available to the
+Emby container.
+
+> **Version note.** The Community Applications catalog now carries
+> **two Watch Party templates**:
+>
+> - **`emby-watchparty`** - the current 2.0 line, pinned to
+>   `ghcr.io/oratorian/emby-watchparty:latest`. This is what new
+>   deployments should install.
+> - **`emby-watchparty-legacy`** - the 1.6.x line, pinned to
+>   `ghcr.io/oratorian/emby-watchparty:legacy` (currently 1.6.7).
+>   Security-only maintenance through 2026-12-31. Use this if you
+>   want to stay on 1.x for now - see the
+>   [Migration guide](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Migration-HowTo.md)
+>   when you're ready to upgrade.
+>
+> The rest of this page targets 2.0. The 2.0 breaking changes vs 1.x:
+> new image registry (`ghcr.io` instead of Docker Hub), `EMBY_USERNAME`
+> / `EMBY_PASSWORD` are gone (per-user auth is in-app now), three new
+> env keys were added in beta18 for session-cookie hardening
+> (`SESSION_SECRET`, `SESSION_COOKIE_SECURE`, `CORS_ALLOWED_ORIGINS`),
+> and three new required volume mounts (`/app/data`,
+> `/app/images/avatars`, `/app/config.json`).
 
 ## Prerequisites
 
@@ -9,12 +32,14 @@ This page covers deploying Emby WatchParty on Unraid, with specific attention to
 - Emby already installed from the CA store (or willing to install it)
 - Your Unraid server's CPU/GPU supports hardware encoding (see [Hardware Requirements](Hardware-Requirements))
 
-## Part 1: WatchParty container
+## Part 1: Watch Party container
 
-WatchParty itself needs no GPU access. Install via Community Applications, or add a container manually:
+Watch Party itself needs no GPU access. Install the
+`emby-watchparty` template from Community Applications (or add
+a container manually):
 
 **Name:** `emby-watchparty`
-**Repository:** `oratorian/emby-watchparty:latest`
+**Repository:** `ghcr.io/oratorian/emby-watchparty:latest`
 **Network Type:** `bridge` (or same custom network as your Emby container)
 **WebUI:** `http://[IP]:[PORT:5000]/`
 
@@ -23,20 +48,50 @@ WatchParty itself needs no GPU access. Install via Community Applications, or ad
 |---|---|---|
 | 5000 | 5000 | TCP |
 
-**Variables:**
+**Variables (required):**
 | Key | Value |
 |---|---|
 | `EMBY_SERVER_URL` | `http://192.168.1.10:8096` (your Emby container IP) |
-| `EMBY_API_KEY` | your Emby API key |
-| `EMBY_USERNAME` | your Emby username (required — Emby serves streams only to authenticated user sessions) |
-| `EMBY_PASSWORD` | your Emby password (required) |
+| `EMBY_API_KEY` | your Emby admin API key |
+| `SESSION_SECRET` | generate ONCE with `openssl rand -hex 32` on any Linux box, paste the 64-char hex result. Must stay stable across restarts. Empty → ephemeral key + loud warning + every restart kicks all users out (fine for local dev, catastrophic in production) |
+| `SESSION_COOKIE_SECURE` | `true` if you access Watch Party via HTTPS (behind a reverse proxy with TLS), `false` for local LAN `http://` access. Wrong choice locks users out |
 
-**Paths:**
+Per-user Emby authentication is an in-app action: whoever ends up
+running the party clicks "Login to Become Host" inside the party
+and supplies their own Emby credentials. The backend never stores
+those at rest. `EMBY_USERNAME` / `EMBY_PASSWORD` do not exist in
+the 2.0 template.
+
+**Variables (advanced, optional):**
+| Key | Value |
+|---|---|
+| `APP_PREFIX` | `/watchparty` for reverse-proxy subpath deployments; leave empty for root |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated origin allowlist for Socket.IO, or `*` (default) |
+| `SESSION_EXPIRY` | Session cookie lifetime in seconds (default `86400` = 24h) |
+| `WATCH_PARTY_BIND` / `WATCH_PARTY_PORT` | Interface + container-side port (defaults `0.0.0.0` / `5000`) |
+
+**Paths (three required, one optional):**
 | Container Path | Host Path |
 |---|---|
-| `/app/logs` | `/mnt/user/appdata/emby-watchparty/logs` |
+| `/app/data` | `/mnt/user/appdata/emby-watchparty/data` - SQLite `avatars.db` |
+| `/app/images/avatars` | `/mnt/user/appdata/emby-watchparty/avatars` - uploaded avatar files |
+| `/app/config.json` | `/mnt/user/appdata/emby-watchparty/config.json` - runtime admin config |
+| `/app/logs` | `/mnt/user/appdata/emby-watchparty/logs` (optional; only useful if you enable `LOG_TO_FILE` via `/admin`) |
 
-Apply, start, done. WatchParty side is complete.
+**Before starting**, `touch` the config.json host file - otherwise
+Docker silently creates it as a directory and the backend crashes
+on first write:
+
+```bash
+mkdir -p /mnt/user/appdata/emby-watchparty
+touch /mnt/user/appdata/emby-watchparty/config.json
+```
+
+Apply, start, done. Watch Party side is complete.
+
+**First-boot host login:** open the Watch Party UI, create or join
+a party, click "Login to Become Host", and supply your Emby admin
+credentials. The library unlocks; test a video to confirm playback.
 
 ## Part 2: Emby container with hardware acceleration
 
@@ -100,7 +155,7 @@ Verify it's working: start a transcode of any video, watch the Emby dashboard fo
 
 ### "I see `/dev/dri` in the container but Emby still uses software encoding"
 
-The container can see the device but can't access it — render group GID mismatch. Check the host's actual GID:
+The container can see the device but can't access it - render group GID mismatch. Check the host's actual GID:
 
 ```bash
 getent group render
@@ -110,26 +165,62 @@ Then update `--group-add NNN` in Extra Parameters with the correct number.
 
 ### "NVENC works but only for 3 concurrent streams"
 
-Consumer NVIDIA cards are driver-capped at 3 sessions. For more, apply the [NVENC patch](https://github.com/keylase/nvidia-patch) — it modifies the NVIDIA driver on the Unraid host. The Nvidia Driver plugin has community instructions for applying the patch cleanly. Re-apply after every driver update.
+Consumer NVIDIA cards are driver-capped at 3 sessions. For more, apply the [NVENC patch](https://github.com/keylase/nvidia-patch) - it modifies the NVIDIA driver on the Unraid host. The Nvidia Driver plugin has community instructions for applying the patch cleanly. Re-apply after every driver update.
 
 ### "My Unraid server is a headless Xeon with no iGPU"
 
 Two options:
 
-1. **Add an Arc A310** (~$70–100 used) — low-profile, single-slot, works via QSV. Drops in any PCIe x8 slot. No drivers needed beyond what's bundled with modern Unraid.
-2. **Stay on software encoding** — tune expectations per [Hardware Requirements](Hardware-Requirements). 2–3 users on a single-CPU system, more on dual-socket boards.
+1. **Add an Arc A310** (~$70-100 used) - low-profile, single-slot, works via QSV. Drops in any PCIe x8 slot. No drivers needed beyond what's bundled with modern Unraid.
+2. **Stay on software encoding** - tune expectations per [Hardware Requirements](Hardware-Requirements). 2-3 users on a single-CPU system, more on dual-socket boards.
 
-### "N100 mini-PC running Unraid — how many users?"
+### "N100 mini-PC running Unraid - how many users?"
 
-N100 has strong UHD 24EU iGPU (QSV works great) but only 4 cores without hyperthreading. Enable QSV in Emby for 4–6 concurrent 1080p streams. Without QSV, expect 1–2 users max — the CPU is the bottleneck, not the GPU.
+N100 has strong UHD 24EU iGPU (QSV works great) but only 4 cores without hyperthreading. Enable QSV in Emby for 4-6 concurrent 1080p streams. Without QSV, expect 1-2 users max - the CPU is the bottleneck, not the GPU.
 
 ### "Can I share the iGPU between Emby and Frigate / Plex / Jellyfin?"
 
-Yes — `/dev/dri` is not exclusive. Multiple containers can all mount it simultaneously and share the QSV hardware. Each container schedules its own workload on the Video engine. Total aggregate load is what matters (see `intel-gpu-top` for real-time engine utilization).
+Yes - `/dev/dri` is not exclusive. Multiple containers can all mount it simultaneously and share the QSV hardware. Each container schedules its own workload on the Video engine. Total aggregate load is what matters (see `intel-gpu-top` for real-time engine utilization).
 
 ### "I don't see hardware acceleration options in Emby"
 
-Emby Premiere (paid) unlocks hardware encoding. **Without Premiere, Emby is software-only regardless of your hardware.** This catches a lot of people. Jellyfin (free fork) includes hardware encoding without a license. If you're not willing to buy Premiere, consider switching to Jellyfin — WatchParty is being tested against Emby but most of the HLS API is shared.
+Emby Premiere (paid) unlocks hardware encoding. **Without Premiere, Emby is software-only regardless of your hardware.** This catches a lot of people. Jellyfin (free fork) includes hardware encoding without a license. If you're not willing to buy Premiere, consider switching to Jellyfin - Watch Party is built against Emby but most of the HLS API is shared.
+
+### "Avatars vanish every time I edit the container"
+
+You're missing the `/app/data` and/or `/app/images/avatars` volume
+mounts. Add them per the Part 1 table above. Existing avatars are
+not recoverable - the recovery-code system depends on a row in
+`avatars.db` that's been wiped. Members will need to re-upload or
+re-link their avatars.
+
+### "Container crashes on first start with `IsADirectoryError`"
+
+You forgot to `touch config.json` on the host before starting. Docker
+saw the missing file, saw the mount config, and helpfully created
+`config.json` as a directory. Fix:
+
+1. Stop the container.
+2. `rm -rf /mnt/user/appdata/emby-watchparty/config.json` (removes
+   the accidental directory).
+3. `touch /mnt/user/appdata/emby-watchparty/config.json` (creates
+   the real empty file).
+4. Start the container.
+
+### "Every restart kicks all users out of their party"
+
+You left `SESSION_SECRET` empty. The app boots with a random
+per-process key so every restart invalidates every existing session
+cookie. Fine for local dev; for a persistent Unraid deployment,
+generate a stable secret once:
+
+```bash
+openssl rand -hex 32
+```
+
+Paste the 64-character hex string into the `SESSION_SECRET`
+variable on the container and restart. Post-fix, sessions persist
+across restarts.
 
 ## Monitoring hardware encoder usage on Unraid
 
@@ -150,6 +241,6 @@ Run these while a party is active to see real-time encoder load and confirm mult
 
 ## Related pages
 
-- [Hardware Requirements](Hardware-Requirements) — capacity planning numbers
-- [Docker Compose](Deployment-Docker-Compose) — the underlying fragments translated to Unraid Extra Parameters
-- [Troubleshooting](Troubleshooting) — playback issues after the container is running
+- [Hardware Requirements](Hardware-Requirements) - capacity planning numbers
+- [Docker Compose](Deployment-Docker-Compose) - the underlying fragments translated to Unraid Extra Parameters
+- [Troubleshooting](Troubleshooting) - playback issues after the container is running

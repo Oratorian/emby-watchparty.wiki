@@ -1,40 +1,75 @@
 # Deployment: TrueNAS SCALE
 
-TrueNAS SCALE (Debian-based, replaced CORE as the primary Linux TrueNAS) supports hardware-accelerated transcoding via its Kubernetes-based Apps system. This page covers both the WatchParty app and making hardware encoding available to Emby.
+TrueNAS SCALE (Debian-based, replaced CORE as the primary Linux TrueNAS) supports hardware-accelerated transcoding via its Kubernetes-based Apps system. This page covers both the Watch Party app and making hardware encoding available to Emby.
+
+> **Version note.** Examples target Watch Party **2.0**. To stay on
+> 1.x, pin the image tag to `:legacy` (currently 1.6.7) instead of
+> `:latest` - same env vars as 1.x, security-only maintenance
+> through 2026-12-31. See the [Migration guide](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Migration-HowTo.md)
+> when you're ready to move. The 2.0 breaking changes vs 1.x: new
+> image registry (`ghcr.io` instead of Docker Hub), `EMBY_USERNAME`
+> / `EMBY_PASSWORD` are gone (per-user auth is in-app), three new
+> env keys were added in beta18 for session-cookie hardening
+> (`SESSION_SECRET`, `SESSION_COOKIE_SECURE`, `CORS_ALLOWED_ORIGINS`),
+> and three volume mounts are now required (`/app/data`,
+> `/app/images/avatars`, `/app/config.json`).
 
 ## TrueNAS SCALE versions
 
 - **Dragonfish (24.04)** and **Electric Eel (24.10)**: Kubernetes-based Apps (the original system)
 - **Fangtooth (25.04+)**: Docker Compose-based Apps (migrated away from K8s)
 
-If you're on Fangtooth or newer, follow [Deployment: Docker Compose](Deployment-Docker-Compose) — SCALE now uses stock docker-compose syntax under the hood, and the Apps UI is a thin wrapper. The fragments in that guide apply directly.
+If you're on Fangtooth or newer, follow [Deployment: Docker Compose](Deployment-Docker-Compose) - SCALE now uses stock docker-compose syntax under the hood, and the Apps UI is a thin wrapper. The fragments in that guide apply directly.
 
 The sections below cover the K8s-based versions (Dragonfish / Electric Eel).
 
-## Part 1: WatchParty app
+## Part 1: Watch Party app
 
-WatchParty doesn't need GPU access, so installing it via a Custom App is straightforward.
+Watch Party doesn't need GPU access, so installing it via a Custom App is straightforward.
 
 ### Using Custom App (Launch Docker Image)
 
 1. **Apps** → **Discover Apps** → **Custom App** (top right)
 2. **Application Name:** `emby-watchparty`
-3. **Image repository:** `oratorian/emby-watchparty`
+3. **Image repository:** `ghcr.io/oratorian/emby-watchparty`
 4. **Image tag:** `latest`
 
 ### Container configuration
 
-**Environment variables:**
+**Environment variables (required):**
 | Name | Value |
 |---|---|
 | `EMBY_SERVER_URL` | `http://<emby-app-ip>:8096` |
-| `EMBY_API_KEY` | your Emby API key |
+| `EMBY_API_KEY` | your Emby admin API key |
+| `SESSION_SECRET` | generate ONCE with `openssl rand -hex 32` on any Linux box, paste the 64-char hex result. Must stay stable across restarts. Empty → ephemeral key + every restart kicks all users out |
+| `SESSION_COOKIE_SECURE` | `true` for HTTPS deployments, `false` for LAN HTTP |
+
+Per-user Emby authentication is an in-app action ("Login to Become
+Host"); the backend never stores user-level credentials at rest.
+`EMBY_USERNAME` / `EMBY_PASSWORD` do not exist in 2.0.
+
+**Environment variables (advanced, optional):**
+| Name | Value |
+|---|---|
+| `APP_PREFIX` | `/watchparty` for reverse-proxy subpath deployments, empty for root |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated origin allowlist for Socket.IO, or `*` (default) |
+| `SESSION_EXPIRY` | Session cookie lifetime in seconds (default `86400` = 24h) |
 
 **Networking:**
 - **Port forwarding:** container port `5000` → node port `30500` (or any free port ≥ 9000 on older SCALE versions, or whatever your version allows)
 
-**Storage:**
-- **Host Path volume:** `/mnt/tank/apps/emby-watchparty/logs` → container path `/app/logs`
+**Storage (three required, one optional):**
+| Host path | Container path |
+|---|---|
+| `/mnt/tank/apps/emby-watchparty/data` | `/app/data` - SQLite `avatars.db` |
+| `/mnt/tank/apps/emby-watchparty/images/avatars` | `/app/images/avatars` - uploaded avatar files |
+| `/mnt/tank/apps/emby-watchparty/config.json` | `/app/config.json` - runtime admin config (**`touch` the host file BEFORE first start**, or SCALE creates it as a directory and the backend crashes) |
+| `/mnt/tank/apps/emby-watchparty/logs` | `/app/logs` (optional, only useful with `LOG_TO_FILE` enabled via `/admin`) |
+
+Without `/app/data` and `/app/images/avatars`, every container
+recreate wipes every member's chosen avatar - they'll need to
+re-upload or re-link Gravatars. Without `/app/config.json`, every
+`/admin` change is lost on container recreate.
 
 Save, install, wait for the container to come up. Access at `http://<truenas-ip>:30500/`.
 
@@ -86,7 +121,7 @@ For full control, install Emby as a Custom App with explicit device passthrough:
   - `GIDLIST=107` (the render GID you found above)
 
 **Storage:**
-- Host path `/dev/dri` → container `/dev/dri` (mount as device, not volume — use the "Additional Storage" section)
+- Host path `/dev/dri` → container `/dev/dri` (mount as device, not volume - use the "Additional Storage" section)
 
 **Pod security context:**
 - Supplemental groups: `[107]` (or whatever your render GID is)
@@ -106,11 +141,11 @@ If that works, the Apps system can pass the GPU through. When creating or editin
   - `NVIDIA_VISIBLE_DEVICES=all`
   - `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`
 
-The `video` capability is required for NVENC/NVDEC — without it you'll see CUDA working but h264_nvenc will fail to initialize, and Emby will silently fall back to software.
+The `video` capability is required for NVENC/NVDEC - without it you'll see CUDA working but h264_nvenc will fail to initialize, and Emby will silently fall back to software.
 
 ### NVENC patch on SCALE
 
-To lift the consumer 3-session cap, apply the [NVENC patch](https://github.com/keylase/nvidia-patch) to the host SCALE OS. The patch modifies the NVIDIA driver shared libraries — not trivial on SCALE because the driver is part of the read-only SCALE image.
+To lift the consumer 3-session cap, apply the [NVENC patch](https://github.com/keylase/nvidia-patch) to the host SCALE OS. The patch modifies the NVIDIA driver shared libraries - not trivial on SCALE because the driver is part of the read-only SCALE image.
 
 Community workaround: use the init scripts feature to reapply the patch after every boot and driver update. Search the TrueNAS forums for "nvenc patch scale" for current working approaches. This is out-of-scope for this wiki but worth knowing it's possible.
 
@@ -147,7 +182,7 @@ On Fangtooth (Docker-based apps), containers can reach each other via the Docker
 
 ### "GPU shows up in `nvidia-smi` but Emby still uses software"
 
-Same issue as Docker Compose — missing `video` capability. Check the Emby app's env vars and make sure `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` is set.
+Same issue as Docker Compose - missing `video` capability. Check the Emby app's env vars and make sure `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` is set.
 
 ### "Apps can't see /dev/dri"
 
@@ -162,11 +197,11 @@ SCALE updates can reset Apps configurations or rename service IPs. After any maj
 
 ### "I'm on Fangtooth and nothing in this guide works"
 
-Fangtooth moved away from K8s. Follow [Docker Compose deployment](Deployment-Docker-Compose) — the fragments in that guide translate directly to Fangtooth's app UI.
+Fangtooth moved away from K8s. Follow [Docker Compose deployment](Deployment-Docker-Compose) - the fragments in that guide translate directly to Fangtooth's app UI.
 
 ## Related pages
 
-- [Hardware Requirements](Hardware-Requirements) — capacity planning
-- [Docker Compose](Deployment-Docker-Compose) — underlying pattern, applies directly to Fangtooth
-- [TrueNAS CORE](Deployment-TrueNAS-CORE) — if you're on the FreeBSD-based older TrueNAS
-- [Troubleshooting](Troubleshooting) — after install issues
+- [Hardware Requirements](Hardware-Requirements) - capacity planning
+- [Docker Compose](Deployment-Docker-Compose) - underlying pattern, applies directly to Fangtooth
+- [TrueNAS CORE](Deployment-TrueNAS-CORE) - if you're on the FreeBSD-based older TrueNAS
+- [Troubleshooting](Troubleshooting) - after install issues
