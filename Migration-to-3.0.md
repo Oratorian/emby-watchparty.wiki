@@ -2,7 +2,7 @@
 
 Watchparty 3.0, Director's Cut, supports Emby and Jellyfin and changes production configuration. Upgrading from 2.1.x requires environment edits before the new container can serve the application.
 
-Keep your previous image and a complete backup until a real party works through the final public URL. For a 1.x installation, first follow the [1.x to 2.x migration guide](https://github.com/Oratorian/emby-watchparty/blob/v2.1.5/docs/Migration-HowTo.md), then return here.
+Keep your previous image and a complete backup until a real party works through the final public URL. For a 1.x installation, first follow the [1.x to 2.x migration guide](https://github.com/Oratorian/emby-watchparty/blob/v2.1.5/docs/Migration-HowTo.md), then return here. In that historical guide, replace `:latest` with a pinned 2.x image such as `:2.1.5`; once `:latest` moves to 3.x it no longer performs the intermediate 2.x upgrade.
 
 ## Before changing the deployment
 

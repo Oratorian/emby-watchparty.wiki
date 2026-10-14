@@ -23,7 +23,7 @@ if [ ! -e config.json ]; then
 fi
 ```
 
-`config.json` must be a writable **file containing valid JSON**, not an empty file or directory. Do not use `touch`: an empty file is quarantined as `config.json.corrupt-<timestamp>`. On an upgrade, retain the existing file and its settings.
+`config.json` must be a writable **file containing valid JSON**, not an empty file or directory. Do not use `touch`: an empty file is invalid JSON, so startup attempts to copy it to `config.json.corrupt-<timestamp>` and loads defaults. The original remains until a later settings save. On an upgrade, retain the existing file and its settings.
 
 Save this as `docker-compose.yml`, replacing the image tag as explained above:
 
