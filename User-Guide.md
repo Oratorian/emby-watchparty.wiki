@@ -1,15 +1,14 @@
 # User Guide
 
-End-user guide for Emby Watch Party 2.0. Covers the full party
-flow: creating, joining, picking a video, the late-joiner vote,
-per-user audio / subtitles / quality / version, chat, custom
-avatars, and the admin panel.
+This guide covers Watch Party 3.0, the Director's Cut line. It follows the
+current `3.0-dev` interface, including the 3.0.0-beta4 configuration changes.
+For upgrade steps, see [Migration to 3.0](Migration-to-3.0). For installation,
+start with [Docker Compose](Deployment-Docker-Compose).
 
-If you're a developer looking for the Socket.IO event protocol,
-see [SOCKET_API](SOCKET_API) instead. If you're trying to deploy
-Watch Party, start with the
-[Docker Compose](Deployment-Docker-Compose) page (or your
-platform's equivalent).
+A deployment connects to one configured **Emby or Jellyfin server**. You watch
+its movies and episodes together in a browser, using HLS streams through
+Watch Party. One member logs in to the configured media server as the party's
+host; other viewers need the party link or code, not media-server accounts.
 
 ## Table of contents
 
@@ -19,6 +18,7 @@ platform's equivalent).
 - [Picking a version (multi-version files)](#picking-a-version-multi-version-files)
 - [Playback controls](#playback-controls)
 - [Per-user audio, subtitles, quality](#per-user-audio-subtitles-quality)
+- [Binge-watching (auto-next-episode)](#binge-watching-auto-next-episode)
 - [Joining a party that is already watching](#joining-a-party-that-is-already-watching)
 - [The vote modal (for existing users)](#the-vote-modal-for-existing-users)
 - [The waiting room (for late joiners)](#the-waiting-room-for-late-joiners)
@@ -30,507 +30,375 @@ platform's equivalent).
 
 ### Creating a new party
 
-1. Open the Watch Party URL in your browser.
-2. Click **Create Party**. You will land in a new party room with
-   a 6-character code (e.g. `K7N-2QF`).
-3. Share the URL or the code with your friends. They can enter
-   the code on the home page to join, or click your shared link.
+1. Open your Watch Party URL and choose **Create Party**.
+2. If **Require Login to Create Party** is enabled, the **Login to Create a
+   Party** dialog asks for your Emby or Jellyfin username and password. The
+   creator becomes host. Otherwise, the room normally starts without a host;
+   an existing verified administrator session can also make you host.
+3. Enter a display name in **Join Watch Party**, or leave it blank for a
+   generated name, if prompted.
+4. Share the room URL or its code. Click the **Code** pill in the header to
+   copy the code; a tick confirms a successful copy.
 
-If the admin has set `REQUIRE_LOGIN=true` (off by default), creating
-a party will ask for Emby credentials up front - the creator
-becomes host atomically. With the default setting, party creation
-is anonymous and any member can promote themselves to host later
-by clicking "Login to Become Host."
+`REQUIRE_LOGIN` controls party creation. It does not require each invited
+viewer to have an Emby or Jellyfin account.
+
+An administrator can instead enable a static session. In that setup, the
+home page sends visitors to the configured room rather than the ordinary
+create-and-join screen.
 
 ### Joining an existing party
 
-- **From the home page:** click **Join Party**, enter the code,
-  enter your name (or leave it blank for a randomly generated
-  name), and click Join.
-- **From a shared URL:** click the link you received. You will be
-  asked for your name and then dropped into the party.
+Enter the code under **Join Party** on the home page and click **Join**, or
+open the shared room URL. In **Join Watch Party**, enter your name and click
+**Join**. A new viewer joining after a video has been selected may first
+enter the [waiting room](#the-waiting-room-for-late-joiners).
 
-If there is no video playing yet, you will land directly in the
-party room. If a video is already playing, see
-[Joining a party that is already watching](#joining-a-party-that-is-already-watching)
-below.
+### Hidden and listed parties
+
+**New rooms start hidden from Active Parties.** The eye control in the party
+header shows whether the room is hidden or listed. Everyone can see the
+state; only the host can change it. The public list is also suppressed when
+login is required to create parties.
+
+Hidden means unlisted. Anyone who has the code or URL can still attempt to
+join, including the normal late-join vote. Keep the link within the group you
+want to invite. Hiding a room does not add a password or a separate access
+policy.
 
 ### Reload-as-rejoin
 
-Refreshing the page while you're in an active party is treated as
-a rejoin, not a new join. Your persistent browser ID (stored in
-localStorage as a UUID) lets the server recognise you as the same
-member coming back - so a refresh does NOT trigger the late-
-joiner vote on yourself, and your stream picks up where it left
-off. This works even after a full tab close + reopen.
+The browser keeps a persistent client ID. While the room still exists,
+refreshing or reconnecting with that identity is treated as a rejoin, so it
+does not ask the room to vote on you again. Your player receives a stream at
+the current party position.
+
+Clearing site data or changing browser profiles creates a different identity.
+Choosing **Leave** removes your membership, so joining again is a fresh join.
+An empty ordinary room can be dissolved after its disconnect grace period;
+do not expect closing the last tab to preserve it indefinitely.
+
+A server restart clears live rooms and playback state; an old room URL cannot
+restore that state. A configured static room can be recreated, but its old
+playback is not restored. The **Party no longer exists** screen returns you to
+the start page, with **Go now** available immediately.
+
+Only one party can hold the playback session in a browser profile at a time.
+If another tab joins a different room, the older tab explains that
+it has stopped. Switch to the other tab, or choose **Resume here (stops
+[code])**. Use separate profiles, browsers, or devices to watch different
+parties independently.
 
 ## The host model and library locking
 
-Every party has exactly one **host**: the Emby-authenticated
-member whose access token signs every Emby call for the party.
-The host's Emby credentials never leave their browser; the
-backend only stores the session token they got back from Emby.
+The **host** is the member whose authenticated Emby or Jellyfin account
+provides the party's library access and playback credentials. The **selector**
+is the member who selected the current video. These can be different people.
 
-A party has three states based on whether a host is present:
+To unlock a room without a host, click **Login to Become Host**, enter an
+account on the configured media server, and click **Become Host**. The room
+then browses the libraries that account is allowed to access.
 
-| State | What it means | What works |
-|---|---|---|
-| **UNLOCKED** | Host is connected | Everything: library browse, video select, audio/sub/quality changes, chat |
-| **PLAYING-ONLY** | Host disconnected mid-playback | The in-flight video keeps streaming until it ends naturally. No new picks. Chat still works. |
-| **LOCKED** | No host | Library is gated - nobody can browse or select a video. Chat still works. |
+Login credentials are submitted to Watch Party for authentication against
+the media server. The resulting access token is kept on the Watch Party
+server. Other viewers receive their own protected playback URLs, not the
+host's password or media-server access token.
 
-When the host disconnects, the party briefly remembers them: a
-**5-second grace window** waits for a quick refresh or reconnect
-before transitioning out of UNLOCKED. If they come back in time,
-nothing changes; if they don't, the party transitions to
-PLAYING-ONLY (if a video is active) or LOCKED (if not).
+| Party state | What you can do |
+|---|---|
+| Host present, unlocked | Browse and select titles; watch, chat, and change personal stream settings. |
+| Host gone during playback, playing-only | The existing video can continue using the retained host session. New title selection is locked; chat and personal stream changes remain available while the token is usable. |
+| No usable host session, locked | Chat and the room remain available, but a member must log in to host before browsing or starting a title. |
 
-Any party member can unlock a LOCKED party - click "Login to
-Become Host" in the header and supply your own Emby credentials.
-You become the new host immediately, the lock lifts, and the
-library opens for everyone.
+An unexpected host disconnect has a five-second grace window for a quick
+reload or reconnect. Explicitly choosing **Leave** does not wait for that
+window. If the host stays away during playback, the retained token is cleared
+when the video ends or is stopped. A media-server token can also expire or be
+revoked, so playing-only is not a guarantee that a stream will always finish.
+
+| Action | Who can do it |
+|---|---|
+| Browse or select a title in an unlocked room | Any joined member |
+| Play, pause, seek, jump, or Skip Intro | Any joined member |
+| Stop Video | The current video's selector |
+| Change room visibility or enable room binge-watching | The host |
+| Change provider favorites, played state, or playlists | The host |
+| Open deployment settings | A media-server administrator, through an authorized admin session |
+
+The **Stop Video** button can appear for other members too; the server still
+refuses it with **Only the selector can stop the video**. Selector identity
+survives a page refresh when the browser's client ID is retained.
 
 ## Selecting a video
 
-Any party member can pick a video (in an UNLOCKED party). Click
-**Browse Library** to open the library panel, navigate through
-your Emby libraries, and click a movie or episode to start it
-for the whole party.
+1. Click **Browse Library** and choose a library.
+2. Open a movie or episode card to see its title details. Opening the card
+   does not start playback.
+3. Click **Set up playback**.
+4. Choose the available **Version**, **Quality**, **Audio**, and **Subtitles**
+   options. If a saved position is available, **Start** offers **Resume at
+   [time]** or **Start over**.
+5. Click **Start watch party**. The selection applies to the whole room;
+   Watch Party prepares each viewer's stream and waits for them to load.
 
-The person who picks a video becomes the party's **"selector"**.
-This designation matters for two things:
-
-- **Stopping the video:** only the selector can click **Stop
-  Video** to end playback for everyone.
-- **Tiebreaking late-joiner votes:** if a late-joiner vote ends
-  in a tie or times out, the selector's vote decides the
-  outcome (more on this below).
-
-The selector designation persists across page refreshes - the
-selector's identity is tied to their persistent browser UUID,
-not their socket connection.
+The preparation screen shows the title and **Preparing video...**. A slow
+response says that the media server is still working. The person allowed to
+manage that selection can cancel it and return to the library. A failed
+selection offers **Retry** and **Back to library**; other viewers can dismiss
+the failure message. If some streams fail while others succeed, **Restart for
+everyone** explicitly rebuilds the room's streams. It interrupts everyone,
+so coordinate before using it.
 
 ### Library features
 
-- **A-Z jump bar.** Libraries with 30+ items get an iOS-style
-  `#` + A-Z column to the right of the cards. Left-click any
-  letter to scroll to the first item starting with that letter.
-  Right-click any letter to **filter** the grid to just items
-  starting with that letter (right-click the same letter again
-  to clear; the active filter pulses cyan). Filter resets when
-  you navigate to a different folder or run a search.
-- **LIVE badge.** The currently-playing item gets an animated
-  equalizer badge on its poster, so you can see what's playing
-  at a glance even when the library is open over the player.
-- **Browse position persists.** Drilling into Movies > Action
-  then reloading the page lands you back in Action with the
-  breadcrumb intact. Saved per-browser; falls back to the root
-  if the saved item no longer exists.
-- **Library auto-opens on Stop Video.** Clicking Stop Video pops
-  the library open for everyone in one gesture - no extra clicks
-  to find the next thing.
+- **Search all libraries.** Enter at least two characters in the search box
+  to search movies, series, episodes, and people. Results are grouped by type.
+  Selecting a person filters titles by that person; clear the person chip to
+  return to the wider results. **Clear** removes the search.
+- **Filters.** Use **Filters** for the available quick filters and **More
+  filters** for additional provider-supported choices. Examples include
+  **Playstate**, **Favorite**, genres, ratings, and **Year**. Year supports
+  **Exact**, **Range**, and **Decade** modes; finish with **Apply**. Active
+  filter chips remain visible, and **Reset All** clears the filter selection.
+  Available controls and values depend on the provider and library.
+- **Sort.** Choose Title, Date added, Release date, Year, Community rating,
+  Critic rating, Runtime, or Random, with Ascending or Descending ordering.
+- **A-Z navigation.** Larger title-sorted libraries show a letter rail.
+  Select a letter to jump through the paginated library, including titles
+  that have not loaded yet. Unavailable letters are disabled. This is a jump
+  control; the old right-click-to-filter behavior is not part of 3.0.
+- **Browse position.** The current folder and breadcrumb can be restored
+  after a reload. Missing or inaccessible locations fall back to Libraries.
+- **LIVE and NEXT.** LIVE marks the selected title. NEXT marks the next
+  episode when room binge-watching is armed.
+- **Watch progress.** Poster progress and played labels come from the host's
+  media-server account, rather than a separate history for each guest.
+
+### Title details, seasons, and related media
+
+The title view shows available overview, artwork, year, runtime, ratings,
+genres, cast and crew, studios, and tags. **Back** returns to the library.
+For series, **Season** and **Episode** dropdowns load alongside the title;
+choose an episode to open its details.
+
+**Related titles**, **Extras**, and **Trailers** open one optional panel at a
+time. Their contents depend on what the media server supplies. Escape or
+moving the pointer away closes the panel. A failed request displays an error;
+reopening the section retries instead of treating the error as an empty list.
+
+### Favorites, history, and playlists
+
+Only the host sees the personal mutation controls: **Favorite** or **Remove
+favorite**, **Mark played** or **Mark unplayed**, and **Add to playlist**.
+These update the host's Emby or Jellyfin account. They do not create separate
+accounts or personal libraries for guests.
+
+**Add to playlist** lets the host select an existing playlist and click
+**Add**, or enter a **New playlist** name and choose **Create and add**.
+This changes a provider playlist; it is not a Watch Party playback queue.
+Playback reporting also uses the host's account, so a party can affect that
+account's resume position and watched history.
 
 ## Picking a version (multi-version files)
 
-When Emby has more than one source file for an item - theatrical
-vs director's cut, mp4 vs mkv, 4K HDR vs 1080p, anything that
-shows up in Emby's own "Versions" dropdown - Watch Party opens a
-small picker modal when the selector clicks the item.
+The **Version** choice in **Set up playback** selects the source used to start
+the room. Alternate files may represent different encodes or different cuts.
+A fallback version picker can also appear for selections that have not chosen
+a source yet.
 
-The modal lists every version with its label, container, and
-runtime. The selector picks one file and clicks **Play this
-version**. **That version is locked party-wide for the whole
-playback.** Audio / subtitle / quality changes after the fact
-don't switch versions; late joiners and vote-pass restarts land
-on the same source.
-
-Single-version items skip the modal entirely - the click goes
-straight to playback as before.
+During playback, a viewer's **Version** dropdown can switch only that
+viewer's stream. It does not replace everyone else's source. Choose the same
+cut if you want the party clock to refer to the same scenes: two edits of a
+film can have different runtimes and different pictures at the same timestamp.
 
 ## Playback controls
 
-When a video is playing, the standard HTML5 video controls live
-on the player itself (play / pause, scrub bar, volume,
-fullscreen, native CC button). Below the player sits a custom
-controls strip with the dropdowns and buttons that don't fit on
-the native controls bar:
+The player has browser video controls for play, pause, seeking, volume, and
+fullscreen. Play, pause, and seek synchronize across the room; volume and
+fullscreen affect only your player.
 
-- **Audio** dropdown - per-user audio track selection
-- **Subtitles** dropdown - per-user subtitle selection (text
-  and image subs both supported)
-- **Quality** dropdown - per-user bitrate / resolution
-- **Jump buttons:** `-30s` / `-10s` / `+10s` / `+30s` - relative
-  seek for the whole party (server broadcasts the seek so
-  everyone moves together)
-- **Skip Intro** button - appears as a CSS overlay during the
-  intro segment when Emby has intro markers for the content
+The custom control strip supplies **Version**, **Audio**, **Subtitles**, and
+**Quality** where available. It also offers `-30s`, `-10s`, `+10s`, and `+30s`
+jumps. **Jump/Seek** opens a timestamp input; enter a time such as `1:04:07`
+and click **Go**. **Skip Intro** appears during an intro segment when the
+provider supplies usable intro information. These seeks affect the whole room.
 
-### Party-wide vs per-user actions
-
-| Action | Scope |
+| Control | Scope |
 |---|---|
-| Play / pause / seek | Party-wide - propagates to every member |
-| Jump buttons / Skip Intro | Party-wide |
-| Stop Video | Party-wide, selector only |
-| Audio / Subtitles / Quality change | **Per-user** - silent for everyone else |
-| Version pick (in library) | Party-wide, locked at select time |
+| Play, pause, scrub, jump, Skip Intro | Whole party |
+| Stop Video | Whole party, selector only |
+| Initial title, version, and start-position selection | Whole party |
+| Version, Audio, Subtitles, Quality during playback | Your stream |
+| Volume, fullscreen | Your player |
 
-**Drift correction** runs quietly in the background. If one user
-falls behind (e.g. due to a temporary network hiccup), the server
-nudges only their playback forward so they catch up with everyone
-else. Other users are not disturbed.
+When seeking during playback, the room pauses at **Waiting for everyone to
+load...** until the ready check completes. The overlay lists ready and waiting
+members. Background drift correction helps a viewer catch up to the party
+clock, but it cannot fix a connection or device that cannot sustain playback.
 
-### Mid-playback seek (everyone buffers)
-
-When someone scrubs or hits a Jump button while playback is
-active, every member's player briefly pauses with a "Waiting for
-everyone to load" overlay. Each member buffers the new position,
-emits a "stream_ready" signal when they're done, and once every
-member has reported ready the server resumes playback for the
-whole party. This prevents the "I scrubbed but Andrew is still
-on the previous scene" problem.
+If the browser blocks autoplay, click the video to start it. This is a browser
+permission decision, not a request to recreate the room.
 
 ## Per-user audio, subtitles, quality
 
-Each user can choose their own audio track, subtitle track, and
-video quality **independently** of the rest of the party. This is
-useful when some users prefer the original audio, others want
-dubbing, or someone is on a slow connection.
+Each viewer gets an independent HLS session. Changing a personal setting does
+not intentionally pause the rest of the room. A stream rebuild can briefly
+interrupt your own player.
 
-The change is **silent** for everyone else - no party-wide pause,
-no buffering overlay. Internally, the backend swaps just your
-own Emby transcode for a new one with the requested parameters
-and hands you a new stream URL. Your player re-attaches; drift
-correction takes care of the small (2-5 second) gap while your
-new stream warms up.
+- **Audio** selects your track.
+- **Subtitles** selects your subtitle track, with Off or None to disable it.
+  Text tracks are delivered separately to the player. Image subtitles, such
+  as PGS or VobSub, need the media server to burn them into your video and can
+  therefore require re-encoding and a stream rebuild.
+- **Quality** selects the administrator's enabled resolution and bitrate
+  options. The built-in capped tiers run from 1080p down to 144p.
+- **Auto** sets no resolution or bitrate cap. A supported source codec may
+  be stream-copied, but an unsupported high-resolution source may instead
+  be re-encoded at its original resolution. Auto is not a promise of low
+  server load or automatic downscaling for a slow connection.
 
-A few specifics:
+Watch Party probes each browser's video support when it joins. An HEVC source
+can keep its codec for a viewer who reports support; another viewer in the
+same room can receive H.264. OS, GPU, browser, and hardware-acceleration
+settings matter. Reload after changing codec support so the browser probes
+again.
 
-- **Text subtitles** (SRT / ASS / VTT - anything HLS.js can render
-  natively) load over a side-channel API call. Switching is
-  instant and doesn't restart your stream.
-- **Image-based subtitles** (PGS / VobSub) have to be burned into
-  the video frames by Emby's transcoder. Switching these
-  triggers a stream rebuild - you'll briefly pause while your
-  new burned-in stream loads.
-- **Quality** is governed by the admin's
-  `ENABLED_QUALITY_OPTIONS` setting. By default the dropdown
-  exposes the full Emby table (1080p at 60/50/40/30/25/20/15/12/
-  10/8/6/5/4 Mbps, 720p at 4/3/2/1.5/1 Mbps, 480p at 1 Mbps /
-  720 / 420 kbps, plus resolution-only 360p / 240p / 144p, plus
-  `Auto`). The admin can trim this per resolution.
-- **`Auto`** means "no bitrate cap, let Emby decide" - and is the
-  only option that allows stream-copy (instead of forced
-  re-encode), which is the cheapest for your Emby server.
+A provider can still re-encode because of a quality cap, subtitle burn-in,
+audio compatibility, or its own playback rules. **Force Transcode** deliberately
+requests re-encoding and removes Auto from the menu. See
+[Hardware Requirements](Hardware-Requirements) for capacity planning.
 
 ## Binge-watching (auto-next-episode)
 
-Two-tier feature. The admin exposes it deployment-wide, then each
-host opts in per session.
+The administrator first enables **Binge-Watch**, which is off by default.
+The host can then arm it with the **Binge ON/OFF** control while an episode
+is selected. The title setup also has **Binge next episodes** for the host;
+that choice takes effect only when the administrator has enabled the feature.
 
-- **Admin master toggle** (`/admin` → Binge Watch section). Off
-  by default. When off, no host sees the feature. When on, every
-  host gets a "Binge ON/OFF" pill in the control strip while an
-  Episode is playing.
-- **Host per-session toggle** - the pill. Click it to arm
-  binge-watching for the current room. Movies, Series roots, and
-  anything else where there's nothing to advance to hide the pill.
+At the end of an episode, the room shows a countdown for the next episode in
+the same season. The default countdown is four seconds. **Anyone** can click
+**Cancel** to stop the advance. If nobody cancels, the next episode starts
+through the normal preparation and ready-check flow.
 
-With binge armed:
-
-- The next episode's library card shows a magenta **NEXT** badge -
-  same shape as the LIVE badge but with a play-arrow glyph. The
-  room knows what's queued up.
-- When the current episode ends, an **Auto-Advance countdown card**
-  appears over the player showing the next episode's title,
-  `Episode N of M`, and a live progress bar that ticks down. The
-  countdown window is tunable via `BINGE_WATCH_COUNTDOWN_SECONDS`
-  (default 4).
-- **Anyone** in the room can click Cancel during the countdown to
-  stop the advance. Chat gets a "X cancelled auto-advance" system
-  message.
-- After the deadline passes without cancel, the next episode
-  auto-plays for the entire room - no one has to click play. It
-  goes through the same ready-check phase as any other
-  video-selected event so everyone lands on segment 0 together.
-
-**End-of-season**: when the current episode is the last in its
-season, no advance is queued. Chat drops a "Season finished -
-pick another from the library" message and the library
-auto-opens for the host to pick the next season or a different
-show.
-
-Manual `select_video` or `stop_video` silently cancels any pending
-countdown - no need to hit Cancel first if you know you want a
-different next pick.
+There is no automatic jump to a different season. When the season is finished,
+the room announces it and returns to library selection. Selecting another
+title or using Stop Video also cancels an outstanding advance.
 
 ## Joining a party that is already watching
 
-This is the **late-joiner** scenario. It is handled specially
-because of a technical constraint:
+With the default late-join policy, a new viewer joining while a video is
+selected asks existing members whether to restart it so the newcomer can
+join in sync. **Accepting restarts the video from the beginning for everyone.**
+It does not merely insert the new viewer at the current timestamp.
 
-Emby creates a separate video transcode for each user. When you
-join a party mid-playback, Emby starts a fresh transcode at the
-current playback position, but it rounds to the nearest keyframe
-- and that keyframe may be several seconds off from where the
-other users are. The result is that the time displayed on your
-player and on the other users' players might match numerically
-but show **different scenes** by up to 15-20 seconds.
-
-To avoid this visual desync, Watch Party asks the existing users
-whether to **restart the video from the beginning** so you can
-join in sync. If they accept, everyone restarts together and you
-all watch from the first frame. If they decline, you are sent
-back to the home page.
-
-A few exceptions to the vote flow:
-
-- **You are a known rejoiner** (your persistent browser UUID was
-  in the party already): you skip the vote and join silently. A
-  refresh or reconnect doesn't pop a vote on yourself.
-- **The party is on cooldown** from a recent failed vote: you're
-  rejected immediately with a message telling you how many
-  seconds to wait.
-- **Another vote is already in progress:** you're rejected
-  immediately with a message asking you to try again shortly.
+A known rejoiner skips the vote. A new join during another vote, during the
+failed-vote cooldown, or after the room reaches its configured user limit can
+be refused. The operator can change the late-join policy in Configuration;
+the default timings below may therefore differ on your deployment.
 
 ## The vote modal (for existing users)
 
-When someone tries to join your party while a video is playing, a
-**blocking modal** appears on your screen:
+The modal names the newcomer and offers **Accept** and **Decline**. The
+countdown defaults to 20 seconds. Once recorded, your vote cannot be changed,
+and the modal remains until the outcome is decided.
 
-- The modal shows the late joiner's name.
-- Two buttons: **Accept** and **Decline**.
-- A countdown timer (default 20 seconds, admin-configurable).
-- A live list of the other eligible voters and their votes.
+- A strict majority of Accept votes passes immediately.
+- A strict majority of Decline votes fails immediately.
+- If everyone has voted without a majority, or the timer expires, the
+  current video's selector breaks the tie: their Accept passes; their
+  Decline or missing vote fails.
 
-After you click Accept or Decline, your vote is locked and you
-watch the modal update as others cast their votes. The modal
-dismisses as soon as the outcome is decided.
-
-### How the vote resolves
-
-- **Strict majority of yes votes:** the vote passes immediately,
-  even if not everyone has voted yet. The video restarts from the
-  beginning for all users plus the late joiner.
-- **Strict majority of no votes:** the vote fails immediately.
-  The late joiner is rejected and sent home. Your playback is
-  unaffected.
-- **Everyone voted but no strict majority (tie):** the vote
-  resolves immediately using the **selector tiebreak rule** (see
-  below).
-- **Timeout (20s by default):** the selector tiebreak rule is
-  applied.
-
-### Selector tiebreak rule
-
-If the vote is a tie or times out, the person who originally
-selected the video casts the deciding vote:
-
-- Selector voted yes → pass
-- Selector voted no → fail
-- Selector did not vote → fail (default)
-
-### Cooldown after a failed vote
-
-After a failed or cancelled vote, the party enters a **30-second
-cooldown** (admin-configurable; set to 0 to disable). During this
-window, new join attempts are rejected immediately. This prevents
-a malicious user from repeatedly hitting your party URL to spam
-vote modals on the rest of the group.
+A failed or cancelled vote starts a 30-second cooldown by default. A timeout
+can pass if the selector voted Accept; it is not automatically a rejection.
 
 ## The waiting room (for late joiners)
 
-If you try to join a party that is already watching, you will see
-a full-screen waiting room:
-
-- A spinner and "Waiting for party approval" message.
-- A countdown timer matching the server's vote timeout.
-- A live progress indicator showing how many users have voted so
-  far (anonymised - you don't see who voted which way).
-
-### Possible outcomes
-
-- **The vote passes:** the waiting room dismisses and you land in
-  the party. The video has restarted from the beginning, and you
-  are synchronised with the rest of the party.
-- **The vote fails:** you see a short rejection message and are
-  redirected back to the home page. You can try joining again
-  later (after the cooldown).
-- **Another vote is already in progress:** you are rejected
-  immediately with a message asking you to try again shortly.
-- **The party is on cooldown:** you are rejected with a message
-  telling you how many seconds to wait before retrying.
-- **You close the tab:** the vote is cancelled and the cooldown
-  starts. Other users see a "vote cancelled" message and return
-  to their video.
+**Waiting for party approval** shows the timer and how many members have
+voted. You do not see their individual choices. If accepted, you enter the
+room as the video restarts. If refused, the interface explains the rejection
+and returns you to the home page. Closing the joining tab cancels its pending
+vote. Wait for any reported cooldown before trying again.
 
 ## Chat, avatars, participants
 
 ### Chat
 
-- Type a message in the chat composer at the bottom and press
-  Enter. Everyone in the party sees it.
-- Each message shows the sender's display name and avatar.
-- Playback actions (play, pause, seek, stream change) are also
-  announced in chat as centred pill bubbles with a cyan
-  check-mark icon, so you can scroll back and see who paused
-  when.
+Write in the chat composer and press Enter or the send control. The room also
+shows system messages for playback and membership actions. On narrow screens,
+**Chat** opens a drawer over the player; close it to return to the video.
 
-On narrow screens, the chat panel slides in over the video as a
-tap-to-dismiss drawer instead of taking permanent space.
+Chat has a rate limit. If a message is refused, the interface shows the retry
+delay and restores the text to the composer. If you have already started a
+new draft, the refused text stays in a separate unsent-draft control. Wait
+until the countdown finishes before sending again.
 
 ### Avatars
 
-Each member has a persistent avatar identity that survives
-refreshes and browser closes. Click "My avatar" in the
-participants panel to open the avatar modal. Three options:
+Open **My avatar** in the participants panel to set a **Profile avatar**:
 
-- **Upload:** pick an image file from your device.
-- **Gravatar:** type an email address; the avatar is fetched
-  from Gravatar (no email is stored on the backend).
-- **Recover:** type the three-word recovery code shown to you
-  the first time you set up an avatar. This restores your
-  identity on a different browser.
+- **Upload** an image.
+- Use **Gravatar** with an email address; the address is hashed in the
+  browser before it is submitted.
+- Choose **I have a code** and **Restore avatar** to recover an existing
+  avatar using its three-word code.
 
-You can write down the recovery code somewhere safe - there's no
-password, just the three words. If you lose the code AND the
-browser that has the avatar stored, the avatar is unrecoverable.
+After creating an avatar, use **Save your recovery code** and **I saved it**.
+The plaintext code is shown during setup; do not depend on the browser to
+keep it for you. Recovery restores the avatar identity. It does **not** restore
+an old room, your selector rights, or a media-server/admin login.
 
-Hosts who logged in with Emby and have NOT set their own avatar
-fall through to their Emby profile picture automatically.
+Browser storage retains the avatar identity for later visits. When a host
+has not chosen a custom avatar, the media-server profile image can be used.
 
 ### Participants
 
-The members panel (toggle from the chat header) lists everyone in
-the party with their avatar and display name. "(you)" is added
-next to your own entry. Members who joined as host get a small
-"Host" badge.
+The participant list shows who is connected and their avatars. Keep the room
+code within a trusted group; the current interface does not offer kick, ban,
+or mute controls.
 
 ## Admin panel
 
-The admin panel is available at `/admin` (append `/admin` to your
-Watch Party URL). It requires Emby administrator credentials -
-the login uses Emby's authentication, and Watch Party checks the
-`IsAdministrator` policy on the returned auth response.
+An authorized host with a media-server administrator account gets an **Admin**
+button in the header. It opens settings as an in-party modal. The standalone
+`/admin` page also accepts administrator credentials for the configured
+provider; being a party selector alone does not grant admin rights.
 
-Every runtime setting except the nine boot-only ones (in `.env`)
-can be changed from the admin panel without a restart.
-
-### Sections
-
-- **Auth** - `REQUIRE_LOGIN` toggle (does party creation require
-  Emby credentials, or is it anonymous?).
-- **Playback** - `FORCE_TRANSCODE` toggle (always re-encode
-  instead of letting Emby stream-copy; trades CPU/GPU load for
-  reliable seek-into-keyframe behaviour).
-- **Quality** - `ENABLED_QUALITY_OPTIONS`: pick which resolutions
-  AND which bitrates within each resolution are exposed in the
-  per-user quality dropdown. Each resolution has a master toggle
-  with a collapsed bitrate disclosure that opens when the
-  resolution is on.
-- **Logging** - log level (DEBUG / INFO / WARNING / ERROR),
-  console vs file, log file path, log format, max file size,
-  separate console log level.
-- **Security** - max users per party, HLS token validation, HLS
-  token expiry, rate limiting, per-IP party creation limit,
-  per-IP API call limit.
-- **Session** - static session mode (auto-create a fixed party
-  ID on startup, useful for single-party deployments where
-  visitors get dropped straight into THE party).
-- **Late Join Vote** - enable / disable the vote feature, vote
-  timeout (seconds), post-vote cooldown (seconds). Set the
-  cooldown to 0 to disable the anti-spam cooldown.
-- **Binge Watch** - master toggle (`BINGE_WATCH_ENABLED`) that
-  gates the feature deployment-wide, plus the countdown window
-  (`BINGE_WATCH_COUNTDOWN_SECONDS`, default 4). Hosts opt in per
-  session via the "Binge ON/OFF" pill in the party's control
-  strip.
-
-### Settings that require a restart
-
-These nine values are defined in `.env` and are NOT editable via
-admin panel:
-
-- `WATCH_PARTY_BIND`, `WATCH_PARTY_PORT`
-- `APP_PREFIX`
-- `SESSION_EXPIRY`
-- `EMBY_SERVER_URL`, `EMBY_API_KEY`
-- `SESSION_SECRET`, `SESSION_COOKIE_SECURE` (session-cookie
-  hardening, added in beta18)
-- `CORS_ALLOWED_ORIGINS` (Socket.IO origin allowlist, added in
-  beta18)
-
-Changing any of these requires editing `.env` and restarting the
-service. Everything else is hot-reloadable via the admin panel.
-
-**Note on `SESSION_SECRET`:** generate ONCE with
-`openssl rand -hex 32` and leave it stable. Empty → an ephemeral
-per-process key is generated at boot with a loud warning; every
-restart kicks all users out of their party (fine for local dev,
-catastrophic in production).
+The panel includes **Require Login to Create Party**, **Force Transcode**,
+**Binge-Watch**, enabled quality options, user limits, rate limits, logging,
+and session settings. Rate-limit controls pair a request count with a time
+window. Saving reports changed settings, rejected values, and any settings
+that require restart. Read that result before assuming every field applied.
+See [Configuration](Configuration) for the distinction between runtime and
+startup settings.
 
 ## Troubleshooting
 
-### "Party is locked"
+- **Reconnecting to party...** means the socket is recovering. Give it time
+  to reconnect; repeated reloads can add to connection rate limits.
+- **Could not authenticate with the server, so video will not load** is a
+  playback-session problem even if chat works. Use **Retry**, or wait for
+  **Retry in [n]s** to finish. Keep the reported detail for the operator.
+- **Party no longer exists** means there is no live room to recover at that
+  URL. Create or join a current room.
+- **Party is locked** means the room needs a host. Use **Login to Become Host**.
+- **Preparing video...** or a failed selection concerns the media-server
+  preparation step. Use the offered cancel, retry, or library controls;
+  **Restart for everyone** affects all streams.
+- A **rate-limit message** names the blocked action and its retry delay.
+  Wait for that delay instead of repeatedly submitting the same action.
+- For buffering, test a lower personal quality and check the media server's
+  transcoding status before asking the whole room to restart.
 
-The party has no host. Click "Login to Become Host" and supply
-Emby credentials, or wait for someone else to do it.
+See [Troubleshooting](Troubleshooting) and [FAQ](FAQ) for further diagnosis.
+Administrators should also check [Reverse Proxy](Reverse-Proxy) and
+[Configuration](Configuration).
 
-### "I joined a party but the waiting room never goes away"
+## Implementation reference
 
-The vote may be stuck because an existing user is idle or
-unresponsive. The watchdog will fire after the vote timeout (20s
-by default) and apply the selector tiebreak rule. If that does
-not resolve it, ask an existing user to vote explicitly.
-
-### "I was the late joiner and got 'cooldown' errors"
-
-A recent vote failed or was cancelled in that party, and the
-party is in a 30-second cooldown to prevent spam. Wait the number
-of seconds shown in the error message and try again.
-
-### "Skip Intro / scrub bar restart from 0"
-
-The source is being stream-copied (default behaviour). Toggle
-**Force Transcode** in `/admin` to force re-encoding with uniform
-6-second segments. See [Troubleshooting](Troubleshooting) for
-details.
-
-### "My video is out of sync with others"
-
-- If you just joined, wait a few seconds for drift correction to
-  catch you up.
-- If you just changed quality or audio, the silent rebuild
-  should have re-synced you - if it didn't, a refresh
-  rejoins via your persistent browser UUID and re-pulls the
-  current stream.
-- If you are still out of sync, check your network. A slow
-  connection causes buffering lag that drift correction will try
-  to fix automatically.
-
-### "The vote modal is blocking my screen and I cannot dismiss it"
-
-That is intentional - the modal is blocking until you vote or the
-timeout expires. Click **Accept** or **Decline** to dismiss it.
-
-### "I get 'another user is currently waiting for approval'"
-
-Another late joiner is voting right now. Only one vote can run at
-a time. Wait for the current vote to finish and try again.
-
-### "My avatar disappeared after the server restarted"
-
-The Watch Party container is missing the `/app/data` and / or
-`/app/images/avatars` volume mounts. See the
-[Troubleshooting](Troubleshooting#avatars-vanish-every-time-the-container-restarts)
-page and your deployment guide for how to add them. Existing
-avatars are not recoverable from this state; members need to
-re-upload or re-link.
-
-## Related pages
-
-- [Home](Home)
-- [FAQ](FAQ)
-- [Troubleshooting](Troubleshooting)
-- [Hardware Requirements](Hardware-Requirements)
+This guide follows the current 3.0 code, including
+[party UI](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/frontend/src/views/PartyView.vue),
+[title details](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/frontend/src/components/TitleDetails.vue),
+[playback controls](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/frontend/src/components/VideoControls.vue),
+and [server playback handlers](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/backend/src/socket_handlers/playback.py).
+For integrations, use [Developer Reference](Developer-Reference) and
+[SOCKET_API](SOCKET_API).
