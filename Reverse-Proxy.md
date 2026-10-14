@@ -73,6 +73,8 @@ location /watchparty/ {
 
 The `proxy_pass` has no trailing URI component. Adding `/` after `:5000` replaces the matched location prefix and strips `/watchparty/`, contrary to the app's routing. See the [Nginx `proxy_pass` reference](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_pass).
 
+FastAPI's `/docs`, `/redoc`, and `/openapi.json` endpoints remain at the hostname root in the current application. The subpath locations above do not expose them. Use a trusted backend connection for those tools, or explicitly route the root documentation endpoints if you intend to publish them. See [Developer Reference](Developer-Reference#rest-api).
+
 ## Trusted proxy addresses
 
 `BEHIND_PROXY=true` describes your topology; `TRUSTED_PROXY_CIDRS` identifies the peers allowed to provide forwarded client addresses. The CIDRs must cover the TCP peers **as Watchparty sees them**, not the remote viewers.

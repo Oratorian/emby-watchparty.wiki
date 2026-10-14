@@ -26,7 +26,7 @@ A configured running instance exposes:
 - `/redoc` for the alternate documentation view.
 - `/openapi.json` for the machine-readable contract.
 
-Add `APP_PREFIX` to all three URLs. For example, a `/watchparty` deployment exposes `/watchparty/docs` and `/watchparty/openapi.json`. Invalid boot configuration does not serve these tools; resolve `setup_required` first.
+These FastAPI documentation endpoints remain at the hostname root in the current implementation, even when application and API routes use `APP_PREFIX`. A proxy that forwards only `/watchparty/` therefore does not expose `/docs`, `/redoc`, or `/openapi.json`. Access them through a trusted backend connection or explicitly route those root endpoints if you intend to publish them. Invalid boot configuration does not serve these tools; resolve `setup_required` first.
 
 `/api/v2` is the canonical media surface: provider identity, library queries, item details, search, stream catalogs, subtitles, images, playlists, and host authentication. The old media/auth equivalents under `/api` were removed in 3.0, with no redirect or alias.
 
@@ -40,7 +40,7 @@ Host authentication goes through `/api/v2/auth/login` against the configured pro
 
 HLS playback requires both the party session and its appropriate per-viewer stream grant/token. Use the URLs returned by the playback flow. Do not manufacture media-server URLs, treat an HLS URL as a standalone public credential, or post token-bearing URLs into issues.
 
-Absolute room time and stream-relative player time differ after mid-video joins or seeks. Stream offsets and the party clock matter when implementing sync. [Socket.IO API](SOCKET_API#playback-and-time) covers that distinction.
+Absolute room time and stream-relative player time differ after mid-video joins or seeks. Stream offsets and the party clock matter when implementing sync. [Socket.IO API](SOCKET_API#recovery-and-synchronization-details) covers that distinction.
 
 ## Local Docker development
 
@@ -89,7 +89,7 @@ ENABLE_HLS_TOKEN_VALIDATION=true
 Run preflight, resolve its report, and start the source launcher:
 
 ```sh
-python -m backend.migration_preflight --deployment source
+python -m backend.migration_preflight --target development --deployment source
 python -m backend.app
 ```
 
