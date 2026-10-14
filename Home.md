@@ -1,123 +1,69 @@
 # Emby Watch Party Wiki
 
-Welcome! This wiki is the operator handbook and end-user guide for
-**Emby Watch Party 2.0** - a synchronized watch-party frontend that
-proxies HLS streams from your Emby server to a group of viewers who
-all stay in sync.
+Emby Watch Party 3.0, **Director's Cut**, lets a group watch together while each viewer chooses their own audio, subtitles, quality, and playback version. It connects to an **Emby or Jellyfin** server and proxies the media to viewers, so the media server can remain on your internal network.
 
-The main repository is at
-[Oratorian/emby-watchparty](https://github.com/Oratorian/emby-watchparty).
-This wiki covers deployment, hardware planning, the end-user
-experience, and troubleshooting. The code-level docs (REST OpenAPI,
-Socket.IO event protocol, changelog) live in the repo itself.
+This wiki is the deployment and user handbook for the 3.0 line. Existing 2.x operators should start with [Migration to 3.0](Migration-to-3.0): the media-server variables were renamed, production settings are stricter, and an upgrade needs preparation before the new container can serve the app.
 
-> **Version note.** This wiki targets **2.0**. The 1.x line
-> (1.0.0 → 1.6.7) is in security-only support through
-> **2026-12-31** and pinned to the `legacy` branch + `:legacy`
-> Docker tag. If you're running 1.x and not migrating yet, most of
-> the *deployment* pages still apply (Docker / Unraid / TrueNAS
-> mechanics are unchanged), but the *user experience* pages here
-> describe 2.0 features that don't exist in 1.x (host model,
-> per-user transcodes, late-join vote, multi-version playback,
-> bitrate-granular quality, A-Z library bar, custom avatars).
-> Unraid users: the CA catalog now carries two templates,
-> `emby-watchparty` (2.0) and `emby-watchparty-legacy` (1.x). See
-> the [Migration guide](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Migration-HowTo.md)
-> when you're ready to move.
+## Choose your starting point
 
-## Start here
+| What you want to do | Start here |
+| --- | --- |
+| Upgrade an existing installation | [Migration to 3.0](Migration-to-3.0) |
+| Deploy a fresh installation | [Docker Compose](Deployment-Docker-Compose), then [Configuration](Configuration) and [Reverse Proxy](Reverse-Proxy) |
+| Configure a NAS or appliance | The [deployment guides](#deployment-guides) below |
+| Create or join a party | [User Guide](User-Guide) |
+| Plan hardware and GPU acceleration | [Hardware Requirements](Hardware-Requirements) |
+| Diagnose a failed startup or playback problem | [Troubleshooting](Troubleshooting) |
+| Understand a recurring behavior | [FAQ](FAQ) |
+| Build a client or contribute code | [Developer Reference](Developer-Reference) and [Socket.IO API](SOCKET_API) |
 
-New to Emby Watch Party? Read these in order:
+## Deployment guides
 
-1. **[Hardware Requirements](Hardware-Requirements)** - how many
-   concurrent users can your hardware support?
-2. **Deployment guide for your platform:**
-   - [Docker Compose](Deployment-Docker-Compose) - the generic path
-   - [Unraid](Deployment-Unraid) - community template parameters
-   - [TrueNAS SCALE](Deployment-TrueNAS-SCALE) - app catalog / K8s YAML
-   - [TrueNAS CORE](Deployment-TrueNAS-CORE) - FreeBSD, software encoding only
-3. **[User Guide](User-Guide)** - the party flow from a viewer's
-   perspective: creating, joining, the late-joiner vote, per-user
-   audio / subtitles / quality / version, chat, admin panel.
-4. **[Troubleshooting](Troubleshooting)** - seeking, sync, CPU usage,
-   capacity limits, host-leave / library-locked states.
-5. **[FAQ](FAQ)** - recurring questions, including the 1.x → 2.0
-   migration story.
+- [Docker Compose](Deployment-Docker-Compose): production environment, persistent storage, GPU setup for the media server, and update/rollback steps.
+- [Unraid](Deployment-Unraid): container template fields, appdata paths, proxy configuration, and hardware-acceleration placement.
+- [TrueNAS SCALE](Deployment-TrueNAS-SCALE): Docker-based Apps and the supplied custom-app artifact.
+- [TrueNAS CORE](Deployment-TrueNAS-CORE): run the Linux container on a separate supported host or an appropriate Linux guest; it is not a native FreeBSD application.
+- [CasaOS](Deployment-CasaOS): import and edit the supplied Compose artifact.
+- [Portainer](Deployment-Portainer): deploy and maintain the Compose service as a stack.
 
-## Reference: how transcoding works here
+## What changes in 3.0
 
-Emby Watch Party proxies Emby's HLS streams. **Each user in the
-party gets their own ffmpeg transcode** on the Emby server (per-user
-`PlaySessionId`, per-user segments). This is the central
-architectural change in 2.0 vs 1.x: 1.x ran a single shared
-transcode for the whole party (everyone watched the same audio /
-subtitle / quality track from one ffmpeg process), 2.0 runs one per
-viewer. Concurrent capacity is gated by your Emby server's
-hardware, not by the watch-party app itself.
+| Area | What to expect |
+| --- | --- |
+| Media servers | Explicit Emby or Jellyfin provider selection at startup. Jellyfin playback uses HLS; progressive files, Live TV, and SyncPlay are outside the supported path. |
+| Library | Title details, season/episode selection, global search, filtering and sorting, plus host-owned favorites, played status, and playlists. |
+| Playback | A separate media-server session for each viewer, capability-aware codec selection, synchronized controls, drift correction, and clearer preparation/recovery feedback. |
+| Rooms | Parties start unlisted. The host can list the room; knowing its code still permits joining, so unlisted is not an access-control setting. |
+| Configuration | Environment-only boot settings, strict production checks, enforced rate limits, read-only migration preflight, and separate liveness/readiness probes. |
+| Integrations | `/api/v2` replaces the old media and host-authentication REST routes. Party, admin, avatar, quality, probe, version, and HLS route families remain. |
 
-By default the watch-party app lets Emby decide whether to
-**stream-copy** or **real-encode** per source: h264 within the
-bitrate cap is stream-copied (cheap, but seeking into the wide
-keyframe boundaries of stream-copied content can stall on HLS.js).
-For deployments where Skip Intro or scrub-bar seeks must work
-reliably even on stream-copied content, the admin panel has a
-`FORCE_TRANSCODE` toggle that puts `EnableAutoStreamCopy=false` on
-every HLS request - forcing a real re-encode with uniform 6-second
-segments. The tradeoff is extra CPU/GPU cost. See
-[FAQ](FAQ#why-does-watchparty-use-cpu-when-emby-stream-copies)
-for the long version.
+The [User Guide](User-Guide) explains the current controls and permissions. The [source changelog](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/CHANGELOG.md) covers the complete 3.0 development cycle.
 
-If your Emby server has hardware encoding (Intel QSV, NVIDIA NVENC,
-AMD VAAPI, Apple VideoToolbox), the cost of forced re-encoding is
-near-zero. On CPU-only servers you need to plan capacity per user.
+## How streaming and hardware fit together
 
-Background reading:
-[Emby quirks we learned the hard way](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Emby%20quirks%20we%20learned%20the%20hard%20way.md)
-- the rant / technical-findings doc that spawned this wiki.
+The media server reads your library and prepares each viewer's HLS stream. Compatible video may be copied or remuxed; codec conversion, quality limits, subtitle burn-in, or Force Transcode can require a real video encode. Separate viewer sessions therefore do not always mean separate full video encodes.
 
-## What changed in 2.0
+GPU passthrough, drivers, and encoding permissions belong to the **Emby or Jellyfin service that runs FFmpeg**. Keep those mappings when using hardware acceleration. Watchparty manages the room and proxies streams; plan its networking and the media server's encoding capacity together. See [Hardware acceleration](Hardware-Requirements#hardware-acceleration) for Intel, AMD, and NVIDIA guidance.
 
-A short, no-detail summary so you can decide whether to migrate now
-or stay on 1.x for a bit longer. The full per-beta breakdown is in
-the [CHANGELOG](https://github.com/Oratorian/emby-watchparty/blob/main/CHANGELOG.md).
+The host authenticates with the configured media server and provides the account used for the party's library access. Guests can join without media-server accounts. Login credentials are sent to Watchparty for upstream authentication; the host's resulting access token is retained server-side. See [User Guide](User-Guide#the-host-model-and-library-locking) for the room states.
 
-- **Per-user transcodes.** Each viewer has their own audio
-  language, subtitle track, bitrate / quality, and (when the file
-  has alternates) version. Changes are silent - they don't pause
-  the rest of the party.
-- **Host-provider auth model.** Every party has a host: the
-  Emby-authenticated member whose token signs every Emby call.
-  Three-state lock (UNLOCKED / PLAYING-ONLY / LOCKED). The host's
-  Emby credentials never leave their browser.
-- **Late-joiner vote.** Joining a party mid-playback triggers a
-  vote among existing members. Pass → restart from segment 0 so
-  everyone is exactly in sync. Fail → joiner is rejected.
-- **Multi-version playback.** When Emby has more than one file
-  for an item (theatrical / director's cut, mp4 / mkv, 4K HDR /
-  1080p), the selector picks one in the library and that version
-  is locked party-wide.
-- **Bitrate-granular quality.** Admin chooses exactly which
-  bitrates per resolution are exposed in the per-user quality
-  dropdown. Default mirrors Emby's own table.
-- **Reverse-proxy support.** `APP_PREFIX=/watchparty` again works
-  end-to-end (was 1.x's flag, broken on the rewrite, back in
-  beta11).
-- **Visual refresh.** "Refined Cyber" design language -
-  cyan/magenta/violet palette, glass surfaces, chip/pill controls,
-  iOS-style A-Z library jump bar, live equalizer badge on the
-  currently-playing item.
-- **Custom avatars.** Upload / Gravatar / recover-by-3-words. No
-  email registration. Identity is an opaque UUID stored in
-  IndexedDB; recovery codes are bcrypt-at-rest.
+## Image versions and older installations
 
-## Contributing
+Deployment examples pin `ghcr.io/oratorian/emby-watchparty:3.0.0`. Use that tag only after the image is published. To test 3.0 beforehand, replace it with an exact published beta tag or build the `3.0-dev` source. Check the [container package](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty) and [release notes](https://github.com/Oratorian/emby-watchparty/releases) before upgrading.
 
-Found a deployment quirk, a capacity number for new hardware, a
-gotcha that bit you for hours? Edit the relevant wiki page directly
-(the "Edit" button at the top of any page). There's no review
-process for wiki edits - keep it accurate and the issue tracker
-will catch regressions.
+- An exact version tag or recorded digest makes an update deliberate.
+- `:latest` follows stable releases and may cross a major-version boundary. It does not select the 3.0 beta line during beta testing.
+- `:devel` and `:nightly` are moving prerelease tags; confirm what they contain before using them.
+- `:2` stays on the stable 2.x major line; `:legacy` identifies the old 1.x deployment line.
+- Stable `:3` and `:3.0` tags require a published stable 3.x release. Do not assume they exist during beta testing.
 
-For code changes, use the usual fork → PR flow on the main repo.
-The project is small enough that there's no formal contribution
-guide; recent merged PRs are the style reference.
+For older behavior, use the documentation shipped with your pinned release. The [2.1.5 README](https://github.com/Oratorian/emby-watchparty/blob/v2.1.5/README.md) covers the stable 2.x configuration. Consult the repository's [security policy](https://github.com/Oratorian/emby-watchparty/blob/main/SECURITY.md) for support status rather than assuming an old image remains maintained.
+
+## Project and support
+
+- [Main repository](https://github.com/Oratorian/emby-watchparty)
+- [Issue tracker](https://github.com/Oratorian/emby-watchparty/issues)
+- [Discord support](https://discord.gg/RWUpxq9xsA)
+- [Security reporting](https://github.com/Oratorian/emby-watchparty/security/advisories)
+
+For support, include the Watchparty version, selected provider, deployment platform, browser, and relevant redacted error messages. Keep API keys, session secrets, cookies, recovery codes, and token-bearing stream URLs private. Report vulnerabilities through private security reporting rather than a public issue.
