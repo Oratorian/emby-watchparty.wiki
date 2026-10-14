@@ -1,155 +1,134 @@
 # Hardware Requirements
 
-Emby WatchParty capacity is limited by the **Emby server's** transcoding hardware, not by the watch-party app itself. How many concurrent users your hardware can support depends on which version you're running:
+This page covers the WatchParty **3.0** architecture, verified against the `3.0-dev` source. Emby and Jellyfin are supported through the provider selected by `MEDIA_SERVER_TYPE`.
 
-- **1.x (security-only support through 2026-12-31):** one shared transcode serves the whole party. Capacity is bounded by "can my server transcode one stream?" rather than by user count.
-- **2.0 (current release):** each user gets an independent ffmpeg transcode on the Emby server, so capacity scales linearly with user count.
+Capacity depends on three separate systems: the media server producing each viewer's stream, WatchParty proxying that traffic, and the viewer's browser decoding it. A GPU can help the media server, but it does not remove network, storage, decoding, or encoder limits.
 
-The numbers below cover both architectures so you can plan for whichever you're deploying.
+## Where the work happens
 
-## TL;DR - what hardware do I need?
-
-**For 1.x (shared transcode):** any hardware that can transcode a single stream is enough. The party size doesn't multiply the transcode cost. Capacity is limited by the source bitrate and the single-stream ceiling of your encoder.
-
-**For 2.0 (per-user transcodes):**
-
-| Users | Hardware path |
+| Component | Work to plan for |
 |---|---|
-| 1-2 users | Almost anything. Even a Raspberry Pi 4 with hardware-accelerated h264 encode can handle 2 users on 1080p content. |
-| 3-6 users | Any CPU from the last ~8 years with QSV/NVENC/VAAPI. This is the sweet spot. |
-| 6-10 users | Decent hardware encoder (Intel 10th gen+ iGPU, NVIDIA GTX 1660+, Arc A310+, Apple Silicon). |
-| 10+ users | Dedicated encoder card (Arc A310/A380, NVIDIA T400/T600, or patched consumer NVENC). |
+| Emby or Jellyfin | Reads the source, prepares an independent playback session for each viewer, and copies, remuxes, or re-encodes media as needed. |
+| WatchParty | Proxies HLS playlists and segments, serves the UI and subtitles, and manages room state, chat, authentication, and synchronization. |
+| Browser | Decodes the delivered video and audio, renders subtitles, and maintains its playback buffer. |
 
-## Shared transcode vs per-user transcode
+Configure hardware acceleration and GPU device access on the **Emby or Jellyfin service**. WatchParty does not run the media encoder and does not need `/dev/dri` or an NVIDIA device passed into its container for this architecture.
 
-### 1.x - shared transcode
+WatchParty must run as **one application worker**. Its room state, administrator sessions, HLS grants, and rate limits are held in memory. Adding workers or replicas does not turn it into a supported distributed deployment. See [Configuration](Configuration) and [Developer Reference](Developer-Reference).
 
-All users in a party consume the **same** HLS segments from a single `PlaySessionId`. Emby runs one ffmpeg process, produces one set of segments, and WatchParty serves them to every connected viewer. This is cheap on the server - 5 users cost the same as 1 user in terms of transcoding.
+## A playback session is not always a video encode
 
-The tradeoff: everyone in the party is locked to the same audio track, subtitle track, and quality setting. When one user seeks, it affects the whole party (by design - it's a watch party). It also has a known race condition where concurrent seeks on the shared `PlaySessionId` can cause Emby to spawn overlapping ffmpeg processes with conflicting segment output. This is the main reason 2.0 moved to per-user transcodes.
+Each viewer has an independent media-server playback session and HLS stream. This keeps their audio, subtitles, and quality choices separate. It does **not** mean every viewer always needs a full video re-encode.
 
-### 2.0 - per-user transcodes
+The actual workload depends on the media server's playback plan:
 
-Each user gets:
+- **Video copy or remux:** compatible video can be kept while the server prepares HLS output. This is usually much cheaper than video encoding, but still uses source I/O, output I/O, memory, network bandwidth, and potentially audio conversion.
+- **Video re-encode:** an unsupported codec, a selected resolution or bitrate cap, subtitle burn-in, or Force Transcode can require decoding and encoding video for that viewer.
+- **Mixed party:** one viewer can receive compatible HEVC while another receives H.264 from the same item. Their resource costs can differ.
 
-- Their own Emby `PlaySessionId`
-- Their own ffmpeg process on the Emby server
-- Their own HLS segment directory
-- Independent choice of audio track, subtitle track, and quality preset
+The bundled frontend probes browser codec support and reports it when joining. An uncertain or missing report falls back to H.264. Browser name alone is not enough to predict HEVC support; the operating system, hardware, and browser media implementation matter too.
 
-Capacity now scales linearly with users - 3 users = 3 ffmpeg processes running concurrently. In exchange you get the silent per-user stream change (`change_streams`) without disturbing other users, clean seek behavior with no race conditions, and the late-joiner vote flow for alignment guarantees.
+Selecting a lower quality may reduce delivered bandwidth while increasing encoder work because video that could previously be copied now needs conversion. Confirm what your media server actually does rather than treating the quality label as a CPU estimate.
 
-## Stream-copy vs real transcode: the capacity difference
+## Force Transcode and subtitles
 
-In 2.0, WatchParty lets Emby decide per source: h264 within the bitrate cap gets stream-copied (near-zero CPU cost, just a container remux), everything else gets a real ffmpeg transcode. This is the default. See [Emby quirks we learned the hard way](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Emby%20quirks%20we%20learned%20the%20hard%20way.md) for the full story.
+The runtime **Force Transcode** option requests video re-encoding instead of automatic video copy. It can help diagnose seeking problems in copied streams, but it increases the media server's work for each affected viewer.
 
-The tradeoff of stream-copy is that the segments Emby produces inherit the source's original (often irregular) keyframe boundaries, and HLS.js does not always seek into wide-keyframe segments cleanly. A Skip Intro or a 30-second scrub-bar drag can restart playback from 0 on a stream-copied source.
+Hardware encoding still has finite capacity. It also consumes power and may require CPU work for decoding, audio conversion, subtitle rendering, and transfer between devices. Do not size a party on the assumption that hardware acceleration makes transcoding free.
 
-The admin panel `FORCE_TRANSCODE` toggle puts `EnableAutoStreamCopy=false` on every HLS request, forcing Emby to real-encode every stream with uniform 6-second segments. The tradeoff is CPU/GPU load: with force-transcode on, every viewer costs a real ffmpeg process, and hardware acceleration goes from "nice to have" to "load-bearing." Plan capacity per-user with force-transcode on; with force-transcode off, most sources stream-copy and the numbers in this page overstate the load.
+Text subtitles are delivered separately to the browser. Image subtitles that need to be burned into video can change the encoding workload substantially. Test the subtitle tracks your party will use, including switching tracks during playback.
 
-**Practical effect:** if you're planning hardware and you know you'll leave `FORCE_TRANSCODE` on for reliable seeks, use the numbers below as-is. If you'll leave it off (the default) and your library is mostly h264 within your cap, real transcoding load will be significantly lower than the numbers suggest.
+See [Troubleshooting](Troubleshooting) for seek and subtitle diagnosis.
 
-## Real measurements: i9-9900K + UHD 630
+## Hardware acceleration
 
-The following numbers come from actual stress tests on a worst-case source - *Your Name* (2016) in 4K remux at 70+ Mbit/s with heavy x264 encoder settings baked into the bitstream (`subme=10`, `me_range=24`, large reference frame count). Normal party content (5-15 Mbps 1080p) will perform **significantly better**.
+Hardware acceleration requires usable GPU access on the machine or container running **Emby or Jellyfin**. The WatchParty image needs no GPU passthrough. Select supported acceleration and codecs in the media server's transcoding settings, then verify a new encode in its logs. Check the [Emby acceleration overview](https://support.emby.media/support/articles/Hardware-Acceleration-Overview.html) or [Jellyfin acceleration guide](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/) for your server and platform.
 
-### Intel QuickSync (UHD 630 iGPU)
+### Intel and AMD on Linux
 
-| Concurrent streams | Video engine | Render/3D | Power draw | Verdict |
-|---|---|---|---|---|
-| 2 | ~97% | ~71% | ~10 W | Clean |
-| 3 | ~99% | ~90% | ~10 W | Clean |
-| 4 | ~99% (saturated) | ~89% | ~10 W | Time-sliced, no stalls |
+For Intel QSV/VA-API or AMD VA-API, verify that the host exposes the intended render device:
 
-**Interpretation:** UHD 630 is ~2017 silicon. It handles 4 pathological 70 Mbit/s 4K streams without falling over. For normal 5-15 Mbps 1080p party content, expect 6+ concurrent users. The engine is content-dependent, not a fixed per-stream count.
+```bash
+ls -l /dev/dri
+stat -c '%g' /dev/dri/renderD128
+```
 
-### Software x264 (9900K, no QSV)
+Use the actual device path and its owning group ID. Add access to the **media-server** container. This fragment belongs inside that existing service; it is not a complete Compose deployment:
 
-| Concurrent streams | CPU utilization | Temperature | Verdict |
-|---|---|---|---|
-| 4 | All 16 threads 70-90% | ~65 °C | Heavy but stable |
-| 5 | All 16 threads ~90% | ~68 °C | Saturated, seeks still work |
-| 6 | All 16 threads ~90% | ~70 °C | Stable, usable |
+```yaml
+devices:
+  - /dev/dri/renderD128:/dev/dri/renderD128
+group_add:
+  - "REPLACE_WITH_DEVICE_GROUP_ID"
+```
 
-**Interpretation:** pure software x264 on a tuned 9900K handles 6 concurrent pathological streams without thermal throttling. For normal 5-15 Mbps content the same hardware likely manages 10+ users. The 9900K hits ~4.8 GHz all-core (with MCE / MultiCore Enhancement enabled on most Z-series boards), which is 300 MHz above Intel's published all-core boost.
+Some media-server images use their own group configuration, such as `GIDLIST`; follow that image's instructions. Check device permissions as the media-server process user, not just as root. A visible device without permission or compatible userspace drivers still cannot accelerate playback.
 
-### Head-to-head
+For the official Jellyfin image, its documented diagnostic is:
 
-- QSV: **~10 W**, CPU idle for everything else
-- Software: **~150-180 W** package power, CPU mostly unavailable for other work
-- Both paths: reliable seeking, no dropped frames at tested counts
+```bash
+docker exec jellyfin /usr/lib/jellyfin-ffmpeg/vainfo --display drm --device /dev/dri/renderD128
+```
 
-If you have any iGPU available, **use it**. The capacity is similar at the tested loads, but QSV leaves your CPU free for the OS, other services, and any other workload on the same machine.
+Replace the container and device names for your installation. The equivalent Emby diagnostic depends on its image's included tools. See the primary [Jellyfin Intel guide](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/intel/) and [AMD guide](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/amd/) for driver, permission, and codec checks.
 
-## Encoder availability by platform
+### NVIDIA on Linux
 
-| CPU / GPU | Encoder | Notes |
-|---|---|---|
-| Intel 5th gen+ desktop/laptop (Broadwell onward) | QSV via iGPU | Even "low-end" UHD graphics work. Check `vainfo` on Linux. |
-| AMD APUs (Raven Ridge onward) and Ryzen with iGPU | VAAPI | Linux works well, Windows driver support varies. |
-| NVIDIA GTX 600 series+ (discrete) | NVENC | Consumer cards capped at 3 concurrent streams by driver. See NVENC patch note below. |
-| NVIDIA Quadro / Tesla / RTX A-series | NVENC (unlocked) | No concurrent stream limit. |
-| Apple Silicon (M1/M2/M3) | VideoToolbox | Works out of the box. |
-| Intel Arc A-series (A310/A380/A750/A770) | QSV (Xe gen) | 8-12+ concurrent 1080p h264 encodes. ~$100 for A310. |
-| Raspberry Pi 4 | h264_v4l2m2m | ~2 concurrent 1080p. Limited but functional. |
-| Server CPUs without iGPU (Xeon, EPYC without graphics) | Software only | Plan capacity accordingly or add a transcode card. |
+Install a compatible host NVIDIA driver and NVIDIA Container Toolkit, then grant the selected GPU to the **media-server** service through that platform's GPU selector or Docker GPU request. Passing `/dev/dri` alone is not the NVIDIA container setup.
 
-### The NVENC patch
+The container runtime must expose the driver libraries required for video. If setting `NVIDIA_DRIVER_CAPABILITIES`, include `video` along with the other capabilities your media-server image needs; the variable replaces the default list. `nvidia-smi` working alone does not prove NVENC/NVDEC is available. See [NVIDIA's container GPU and driver-capability reference](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html).
 
-NVIDIA artificially caps consumer-tier GeForce cards at 3 concurrent NVENC sessions via the driver, regardless of the hardware's actual capability. The community-maintained NVENC patch ([keylase/nvidia-patch](https://github.com/keylase/nvidia-patch)) removes this cap. The patch works on Linux and Windows, is actively maintained, and is widely used in media-server deployments.
+Select NVENC/NVDEC in the media server, enable only supported codecs, and verify an actual encode rather than a copied stream. Follow the [Jellyfin NVIDIA guide](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/nvidia/) or your Emby image's GPU instructions for compatibility and verification.
 
-**Safety:** the patch modifies the driver's user-mode DLL / shared library. Worst case on a failed patch is the driver refuses to load until reverted - it does not damage hardware. NVIDIA occasionally breaks the patch with driver updates; check the project's release matrix before updating drivers.
+## Network and storage capacity
 
-Unpatched, a 3-user cap is enough for small watch parties. Patched, a 1660 Ti or similar can easily handle 8-12+ concurrent streams.
+HLS traffic passes through WatchParty, so both the media-server-to-WatchParty connection and the WatchParty-to-viewer connection need capacity for the active streams.
 
-## Platform-specific reality checks
+As a first estimate, add the **delivered bitrates** of the viewers and leave room for audio, HLS overhead, other traffic, and bursts. For example, four viewers each receiving approximately 8 Mbit/s video need approximately 32 Mbit/s of video upload, before those additions. This is an estimate, not a supported-user guarantee.
 
-### Unraid users
+Also consider:
 
-Unraid deployments often repurpose consumer Intel or Ryzen systems. If your CPU has an iGPU (most non-F-suffix Intel chips, and AMD APUs), **you have hardware encoding available** even if you've never used it for display output. See [Deployment: Unraid](Deployment-Unraid) for how to pass `/dev/dri` into the Emby container.
+- The media server's source storage and HLS temporary storage.
+- The network link between separate media-server and WatchParty machines.
+- Your internet upload and each viewer's download connection.
+- Reverse-proxy buffering, request timeouts, and any traffic limits.
+- The browser device's ability to decode the delivered resolution and codec.
 
-### TrueNAS SCALE users
+A copied high-bitrate source may put little pressure on the encoder while exhausting upload bandwidth. An encoded low-bitrate stream can do the opposite.
 
-SCALE is Debian-based, so QSV/VAAPI/NVENC all work via the standard `/dev/dri` and NVIDIA runtime paths. See [Deployment: TrueNAS SCALE](Deployment-TrueNAS-SCALE).
+## Choosing hardware
 
-### TrueNAS CORE users
+There is no reliable universal table mapping a CPU or GPU to a WatchParty user count. Resolution, frame rate, codec, bit depth, HDR conversion, subtitle burn-in, quality settings, driver support, and other media-server workloads all change the result.
 
-CORE is FreeBSD. **QSV is not available** on FreeBSD - the Linux driver stack doesn't port. Options:
+Start with hardware that your selected media server supports for the codecs you actually use. Verify its current hardware-acceleration requirements in that server's documentation, including drivers, container permissions, and any licensing requirements. Then measure your intended workload before buying more hardware.
 
-1. Migrate to SCALE for hardware encoding
-2. Accept software-only transcoding (realistic for 1-3 users on a capable CPU)
-3. Run Emby in a Linux VM on top of CORE with GPU passthrough
+For an existing installation:
 
-### Low-core N100 / Celeron mini-PCs
+1. Check whether the media server is copying video or encoding it.
+2. If it is encoding, inspect its playback or transcoding logs to identify the encoder and any fallback reason.
+3. Check CPU, GPU video-engine utilization, storage throughput, and network throughput together.
+4. Enable or correct media-server hardware acceleration if it is supported by your hardware and deployment.
+5. Re-test with the same source, quality, subtitle selection, and number of viewers.
 
-The N100 and similar small PCs have strong QSV (UHD 24EU, ~9th-11th gen equivalent) but only 4 CPU cores with no hyperthreading. Software fallback on these boxes is rough - expect 1-2 users max without hardware acceleration. **Enable QSV in Emby's transcoding settings** or capacity will be disappointing.
+Platform setup is covered in [Docker Compose](Deployment-Docker-Compose), [Unraid](Deployment-Unraid), [TrueNAS SCALE](Deployment-TrueNAS-SCALE), and [TrueNAS CORE](Deployment-TrueNAS-CORE). Device mappings for encoding belong to the media-server deployment, even if both services run on the same host.
 
-### Xeon servers without iGPU
+## Benchmark your own party
 
-Common on /r/homelab. Two paths:
+Use a representative source and a difficult source from your library. Include your expected audio, subtitles, quality settings, and Force Transcode setting.
 
-1. **Stay software-only** - expect 2-4 users depending on CPU tier and content bitrate. A dual-socket E5-2690v4 will outperform a modern N100 here on raw thread count.
-2. **Add a transcode card** - an Arc A310 (~$100 new, ~$70 used) or a low-profile Quadro T400 drops into any PCIe x8 slot and handles 8+ concurrent encodes with no CPU cost.
+1. Start one viewer and record the actual media-server playback plan, output bitrate, and resource use.
+2. Add viewers with independent identities. Separate browser profiles or devices are useful; ordinary tabs share browser identity and cookies.
+3. Exercise start, pause, seek, track changes, late join, and reconnect while the streams are active.
+4. Watch for buffering, slow segment production, high upload use, storage delays, and browser dropped frames.
+5. Increase the workload gradually, leaving headroom below the first sustained failure.
 
-## Enabling hardware acceleration in Emby
+Record the WatchParty version, media-server version, hardware, encoder, source codec/resolution/bitrate, delivered quality, and subtitle mode. Results without those details should not be reused as a capacity promise for another deployment.
 
-Hardware acceleration is configured on the **Emby server**, not in WatchParty:
+The older wiki's i9-9900K/UHD 630 measurements and fixed per-GPU user counts were historical 2.x observations. They are not a validated WatchParty 3.0 capacity specification and have been removed from this guide.
 
-1. Emby web UI → **Settings** → **Transcoding**
-2. **Hardware acceleration** → select `Intel QSV` / `NVENC` / `VAAPI` / `VideoToolbox` as appropriate
-3. For NVENC: check **Enable Hardware Decoding** too (NVDEC + NVENC)
-4. For Intel: on Linux, verify the container has `/dev/dri` access first
+## Implementation references
 
-Restart the Emby server after changing these settings. Verify by starting a transcode and watching `ffmpeg` command line in the Emby dashboard - it should show `-c:v h264_qsv` / `h264_nvenc` / `h264_vaapi` instead of `libx264`.
-
-## Benchmarking your setup
-
-Rough process:
-
-1. Start WatchParty, create a party, add yourself as one user
-2. Note CPU % / GPU engine % during playback
-3. Have friends join, or open additional browser windows as separate users
-4. Scale up until you see buffering or dropped frames
-5. That's your realistic ceiling for that source bitrate
-
-Keep in mind this is source-bitrate-dependent. A party watching a 5 Mbps release will support 3-5x more concurrent users than a party watching a 70 Mbps remux on the same hardware.
+- [Provider playback plans](https://github.com/Oratorian/emby-watchparty/tree/3.0-dev/backend/src/providers)
+- [Emby stream parameter builder](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/backend/src/stream_builder.py)
+- [Browser codec probing](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/frontend/src/utils/videoCodecs.ts)
+- [Troubleshooting](Troubleshooting)
