@@ -2,21 +2,21 @@
 
 Run Watch Party as a Docker container and connect it to an existing Emby or Jellyfin server. Watch Party needs network access and persistent appdata. GPU passthrough belongs to the **media-server container**, which runs FFmpeg; the setup is covered below.
 
-> Examples use `ghcr.io/oratorian/emby-watchparty:3.0.0`; use that pin only after the image is published. Before the final release, substitute an exact published 3.0 beta tag from the [container package versions](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty), or build `3.0-dev`. See [Home](Home) for release status.
+> The separate `emby-watchparty-3` template follows stable `:3`; use it only after a stable 3.x image is published. Before that release, substitute an exact published 3.0 beta tag from the [container package versions](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty), or build `3.0-dev`. The retained `emby-watchparty` template follows `:2`. See [Home](Home) for release status.
 
 ## Configure the Watch Party container
 
-Use the Docker container editor, or a Community Applications template that explicitly supports 3.0. The maintainer manages Unraid templates in a separate repository; a catalog listing does not prove that its saved environment and image pin have been migrated. Check every field rather than applying an old 2.x template unchanged.
+Use the Docker container editor or the separate **emby-watchparty-3** Community Applications template. The maintainer manages [Unraid templates in a separate repository](https://github.com/Oratorian/unraid-templates). The 2.x template remains available as **emby-watchparty**; its catalog image is pinned to `:2`. An installed user template can retain `:latest`, so explicitly change that saved Repository to `:2` before the next major release. Check every field rather than applying an old 2.x template unchanged.
 
 | Field | Setting |
 | --- | --- |
-| Name | `emby-watchparty` |
-| Repository | `ghcr.io/oratorian/emby-watchparty:3.0.0`, subject to the release note above |
+| Name | `emby-watchparty-3` |
+| Repository | `ghcr.io/oratorian/emby-watchparty:3`, subject to the release note above |
 | Network | Bridge or an appropriate existing custom network |
-| Port | Host port of your choice to container `5000`, TCP |
+| Port | Host `5001` by default to container `5000`, TCP; change the host port if needed |
 | Container bind | `WATCH_PARTY_BIND=0.0.0.0` |
 | Container port | `WATCH_PARTY_PORT=5000` |
-| WebUI | Your public HTTPS Watch Party URL, including any configured prefix |
+| Public HTTPS Web UI | Your public HTTPS URL, including any prefix; the template supplies Unraid's launcher through its Web UI label |
 
 Keep the supplied one-worker command. Do not assign a GPU, `/dev/dri`, media-library mount, or privileged mode to Watch Party.
 
@@ -47,12 +47,16 @@ Remove retired `EMBY_SERVER_URL`, `EMBY_API_KEY`, `JELLYFIN_SERVER_URL`, and `JE
 
 | Host path example | Container path | Mode |
 | --- | --- | --- |
-| `/mnt/user/appdata/emby-watchparty/data` | `/app/data` | Read/write, required |
-| `/mnt/user/appdata/emby-watchparty/images/avatars` | `/app/images/avatars` | Read/write, required |
-| `/mnt/user/appdata/emby-watchparty/config.json` | `/app/config.json` | Read/write **file**, required |
-| `/mnt/user/appdata/emby-watchparty/logs` | `/app/logs` | Read/write, optional file logs |
+| `/mnt/user/appdata/emby-watchparty-3/data` | `/app/data` | Read/write, required |
+| `/mnt/user/appdata/emby-watchparty-3/avatars` | `/app/images/avatars` | Read/write, required |
+| `/mnt/user/appdata/emby-watchparty-3/config.json` | `/app/config.json` | Read/write **file**, required |
+| `/mnt/user/appdata/emby-watchparty-3/logs` | `/app/logs` | Read/write, optional file logs |
 
 Create the directories before applying the template. For a new installation only, create `config.json` containing `{}` if the path does not exist. Do not use `touch`, which creates invalid empty JSON. If the path is already a directory, stop and correct the mapping before starting; do not delete an existing configuration or backup.
+
+The 3.x defaults are separate from 2.x so both can coexist. Never share live config or avatar storage. For a deliberate migration, copy a stopped 2.x backup, including its existing `avatars` directory, into the separate 3.x paths. Keep the original installation for rollback.
+
+Use different public hostnames for concurrent 2.x and 3.x installations. Both use the root-path `ewp_session` cookie; different ports or app prefixes on one hostname do not isolate browser sessions. Separate browser profiles can isolate a local comparison test.
 
 ## Preflight, validation, and updates
 
