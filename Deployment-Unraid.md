@@ -1,246 +1,109 @@
 # Deployment: Unraid
 
-This page covers deploying Emby Watch Party 2.0 on Unraid, with
-specific attention to making hardware encoding available to the
-Emby container.
+Run Watch Party as a Docker container and connect it to an existing Emby or Jellyfin server. Watch Party needs network access and persistent appdata. GPU passthrough belongs to the **media-server container**, which runs FFmpeg; the setup is covered below.
 
-> **Version note.** The Community Applications catalog now carries
-> **two Watch Party templates**:
->
-> - **`emby-watchparty`** - the current 2.0 line, pinned to
->   `ghcr.io/oratorian/emby-watchparty:latest`. This is what new
->   deployments should install.
-> - **`emby-watchparty-legacy`** - the 1.6.x line, pinned to
->   `ghcr.io/oratorian/emby-watchparty:legacy` (currently 1.6.7).
->   Security-only maintenance through 2026-12-31. Use this if you
->   want to stay on 1.x for now - see the
->   [Migration guide](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Migration-HowTo.md)
->   when you're ready to upgrade.
->
-> The rest of this page targets 2.0. The 2.0 breaking changes vs 1.x:
-> new image registry (`ghcr.io` instead of Docker Hub), `EMBY_USERNAME`
-> / `EMBY_PASSWORD` are gone (per-user auth is in-app now), three new
-> env keys were added in beta18 for session-cookie hardening
-> (`SESSION_SECRET`, `SESSION_COOKIE_SECURE`, `CORS_ALLOWED_ORIGINS`),
-> and three new required volume mounts (`/app/data`,
-> `/app/images/avatars`, `/app/config.json`).
+> Examples use `ghcr.io/oratorian/emby-watchparty:3.0.0`; use that pin only after the image is published. Before the final release, substitute an exact published 3.0 beta tag from the [container package versions](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty), or build `3.0-dev`. See [Home](Home) for release status.
 
-## Prerequisites
+## Configure the Watch Party container
 
-- Unraid 6.10+ (tested on 6.12 and 7.x)
-- Community Applications plugin installed
-- Emby already installed from the CA store (or willing to install it)
-- Your Unraid server's CPU/GPU supports hardware encoding (see [Hardware Requirements](Hardware-Requirements))
+Use the Docker container editor, or a Community Applications template that explicitly supports 3.0. The maintainer manages Unraid templates in a separate repository; a catalog listing does not prove that its saved environment and image pin have been migrated. Check every field rather than applying an old 2.x template unchanged.
 
-## Part 1: Watch Party container
+| Field | Setting |
+| --- | --- |
+| Name | `emby-watchparty` |
+| Repository | `ghcr.io/oratorian/emby-watchparty:3.0.0`, subject to the release note above |
+| Network | Bridge or an appropriate existing custom network |
+| Port | Host port of your choice to container `5000`, TCP |
+| Container bind | `WATCH_PARTY_BIND=0.0.0.0` |
+| Container port | `WATCH_PARTY_PORT=5000` |
+| WebUI | Your public HTTPS Watch Party URL, including any configured prefix |
 
-Watch Party itself needs no GPU access. Install the
-`emby-watchparty` template from Community Applications (or add
-a container manually):
+Keep the supplied one-worker command. Do not assign a GPU, `/dev/dri`, media-library mount, or privileged mode to Watch Party.
 
-**Name:** `emby-watchparty`
-**Repository:** `ghcr.io/oratorian/emby-watchparty:latest`
-**Network Type:** `bridge` (or same custom network as your Emby container)
-**WebUI:** `http://[IP]:[PORT:5000]/`
+Add these environment variables. Example addresses must be replaced:
 
-**Port mappings:**
-| Container Port | Host Port | Protocol |
-|---|---|---|
-| 5000 | 5000 | TCP |
+| Variable | Value |
+| --- | --- |
+| `APP_ENV` | `production` |
+| `MEDIA_SERVER_TYPE` | `emby` or `jellyfin` |
+| `MEDIA_SERVER_URL` | URL reachable from Watch Party, such as `http://192.0.2.10:8096` |
+| `MEDIA_SERVER_API_KEY` | Dedicated administrative API key issued by that server |
+| `SESSION_SECRET` | Stable secret of at least 32 characters; generate once with `openssl rand -hex 32` |
+| `SESSION_COOKIE_SECURE` | `true` |
+| `CORS_ALLOWED_ORIGINS` | Exact public origin, such as `https://watchparty.example.com`; no path or wildcard |
+| `ENABLE_HLS_TOKEN_VALIDATION` | `true` |
+| `BEHIND_PROXY` | Explicit `true` when a reverse proxy terminates connections |
+| `TRUSTED_PROXY_CIDRS` | Actual proxy peer addresses as seen by Watch Party, using narrow CIDRs, required when behind a proxy |
+| `SESSION_EXPIRY` | `86400`, or your chosen session lifetime in seconds |
+| `APP_PREFIX` | Empty at the domain root; `/watchparty` only when actually serving that subpath |
 
-**Variables (required):**
-| Key | Value |
-|---|---|
-| `EMBY_SERVER_URL` | `http://192.168.1.10:8096` (your Emby container IP) |
-| `EMBY_API_KEY` | your Emby admin API key |
-| `SESSION_SECRET` | generate ONCE with `openssl rand -hex 32` on any Linux box, paste the 64-char hex result. Must stay stable across restarts. Empty → ephemeral key + loud warning + every restart kicks all users out (fine for local dev, catastrophic in production) |
-| `SESSION_COOKIE_SECURE` | `true` if you access Watch Party via HTTPS (behind a reverse proxy with TLS), `false` for local LAN `http://` access. Wrong choice locks users out |
+Production needs TLS in front of the HTTP container. Restrict its published port to the proxy or private network and configure [Reverse Proxy](Reverse-Proxy). Do not use the Unraid HTTP tile URL for a production party session. Do not copy an entire private-network range into `TRUSTED_PROXY_CIDRS`; a Docker proxy may connect from a bridge address rather than its public IP.
 
-Per-user Emby authentication is an in-app action: whoever ends up
-running the party clicks "Login to Become Host" inside the party
-and supplies their own Emby credentials. The backend never stores
-those at rest. `EMBY_USERNAME` / `EMBY_PASSWORD` do not exist in
-the 2.0 template.
+A service name such as `http://emby:8096` works only on a shared network with container-name resolution. Otherwise use the media server's reachable host address. `localhost` means the Watch Party container itself.
 
-**Variables (advanced, optional):**
-| Key | Value |
-|---|---|
-| `APP_PREFIX` | `/watchparty` for reverse-proxy subpath deployments; leave empty for root |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated origin allowlist for Socket.IO, or `*` (default) |
-| `SESSION_EXPIRY` | Session cookie lifetime in seconds (default `86400` = 24h) |
-| `WATCH_PARTY_BIND` / `WATCH_PARTY_PORT` | Interface + container-side port (defaults `0.0.0.0` / `5000`) |
+Remove retired `EMBY_SERVER_URL`, `EMBY_API_KEY`, `JELLYFIN_SERVER_URL`, and `JELLYFIN_API_KEY` entries from the template. These are rejected by 3.0. See [Configuration](Configuration) for the full contract.
 
-**Paths (three required, one optional):**
-| Container Path | Host Path |
-|---|---|
-| `/app/data` | `/mnt/user/appdata/emby-watchparty/data` - SQLite `avatars.db` |
-| `/app/images/avatars` | `/mnt/user/appdata/emby-watchparty/avatars` - uploaded avatar files |
-| `/app/config.json` | `/mnt/user/appdata/emby-watchparty/config.json` - runtime admin config |
-| `/app/logs` | `/mnt/user/appdata/emby-watchparty/logs` (optional; only useful if you enable `LOG_TO_FILE` via `/admin`) |
+## Persist appdata
 
-**Before starting**, `touch` the config.json host file - otherwise
-Docker silently creates it as a directory and the backend crashes
-on first write:
+| Host path example | Container path | Mode |
+| --- | --- | --- |
+| `/mnt/user/appdata/emby-watchparty/data` | `/app/data` | Read/write, required |
+| `/mnt/user/appdata/emby-watchparty/images/avatars` | `/app/images/avatars` | Read/write, required |
+| `/mnt/user/appdata/emby-watchparty/config.json` | `/app/config.json` | Read/write **file**, required |
+| `/mnt/user/appdata/emby-watchparty/logs` | `/app/logs` | Read/write, optional file logs |
 
-```bash
-mkdir -p /mnt/user/appdata/emby-watchparty
-touch /mnt/user/appdata/emby-watchparty/config.json
+Create the directories before applying the template. For a new installation only, create `config.json` containing `{}` if the path does not exist. Do not use `touch`, which creates invalid empty JSON. If the path is already a directory, stop and correct the mapping before starting; do not delete an existing configuration or backup.
+
+## Preflight, validation, and updates
+
+For an upgrade, disable automatic updates and follow [Migration to 3.0](Migration-to-3.0). Save the old template/XML, image tag or digest, all variable values, port/network/path mappings, and the full stopped appdata backup. Retain the old `config.json`, data, and avatars.
+
+Before normal candidate startup, run a temporary container with the **same candidate image, variables, and mounts**, automatic restart disabled, and this command override:
+
+```sh
+python -m backend.migration_preflight --root /app --target production --deployment docker
 ```
 
-Apply, start, done. Watch Party side is complete.
+If the template editor cannot express a one-shot command safely, use a secured equivalent Compose file and the preflight command in [Docker Compose](Deployment-Docker-Compose). Keep secrets in the protected environment configuration, not command arguments.
 
-**First-boot host login:** open the Watch Party UI, create or join
-a party, click "Login to Become Host", and supply your Emby admin
-credentials. The library unlocks; test a video to confirm playback.
+Read the preflight container logs. Stop for every `ERROR` and `REQUIRED ACTION`, even if the process exits zero. After resolving them, remove the override and start the normal container.
 
-## Part 2: Emby container with hardware acceleration
+Check `/api/health` and `/api/ready` through the final HTTPS URL, with `APP_PREFIX` if set. `200 setup_required` health plus `503 setup_required` readiness means production settings need correction. A healthy container with `503 not_ready` still needs media-server connectivity, API-key, or writable-storage diagnosis. Only `200 ready` permits playback acceptance: join from two devices, play, pause, seek, change available tracks/quality, reconnect, and repeat readiness after a restart.
 
-This is where most Unraid users get tripped up. The Emby container from the CA store does **not** pass `/dev/dri` through by default, so QuickSync/VAAPI doesn't work out of the box.
+Rollback restores the old image **and** its saved template, environment, networks/ports/mounts, and complete appdata backup while Watch Party is stopped. Reverting the repository field alone does not restore data. Keep the old files until migration acceptance succeeds; do not delete legacy storage.
 
-### Enabling Intel QuickSync / AMD VAAPI
+## Pass the GPU to Emby or Jellyfin
 
-Edit the Emby container in the Docker tab:
+Edit the **media-server container** in Unraid's Docker tab, keeping its existing media and configuration mounts. See [Hardware Requirements: hardware acceleration](Hardware-Requirements#hardware-acceleration) for supported codecs and provider settings.
 
-**Extra Parameters** (toggle advanced view at the top right):
-```
---device=/dev/dri:/dev/dri --group-add 109
-```
+### Intel Quick Sync or AMD VAAPI
 
-**Important:** `109` is the `render` group GID on Unraid 6.12+. Verify on your system by running this from the Unraid console:
+Check the host devices and actual groups:
 
-```bash
+```sh
+ls -l /dev/dri
 getent group render
+getent group video
 ```
 
-If your GID is different (e.g. `104` on older Unraid versions), use that number instead.
+Add `/dev/dri` as a **Device** mapping to the media server. If its running user needs supplementary groups, add the actual numeric IDs under advanced Extra Parameters, replacing the placeholders:
 
-### Enabling NVIDIA NVENC
-
-Requires the **Nvidia Driver plugin** from Community Applications first. Install it, reboot, then configure the container:
-
-**Extra Parameters:**
+```text
+--group-add=RENDER_GID --group-add=VIDEO_GID
 ```
+
+Do not paste the literal placeholders. Where an image manages its own runtime user, apply its supported group variables too; Emby's image uses `GIDLIST`. A device path appearing inside a container does not prove that the media-server user can open it.
+
+### NVIDIA NVENC/NVDEC
+
+Install the NVIDIA driver integration supported for your Unraid release and confirm `nvidia-smi -L` works on the host. Use the media-server image's supported NVIDIA container configuration. For a runtime-based template, select the NVIDIA runtime in advanced Extra Parameters:
+
+```text
 --runtime=nvidia
 ```
 
-**Variables:**
-| Key | Value |
-|---|---|
-| `NVIDIA_VISIBLE_DEVICES` | `all` (or your specific GPU UUID) |
-| `NVIDIA_DRIVER_CAPABILITIES` | `compute,video,utility` |
+Add `NVIDIA_VISIBLE_DEVICES` with the actual GPU UUID from `nvidia-smi -L`, and `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` to **Emby/Jellyfin**. The runtime must already be registered by the host integration; adding the parameter alone does not install a driver. The `video` capability is needed for video-codec libraries.
 
-**Critical:** the `video` capability is easy to miss. Without it NVENC/NVDEC don't expose even though `nvidia-smi` inside the container works. Symptom: Emby quietly falls back to software encoding.
+Restart the media-server container, choose its hardware encoder in the provider's transcoding settings, and test a real transcode by lowering playback quality. Confirm the provider's FFmpeg log uses the intended encoder, such as `h264_qsv`, `h264_vaapi`, or `h264_nvenc`. Test subtitles and tone mapping too. Do not infer encoder capacity from `nvidia-smi` visibility or use a fixed concurrent-stream promise.
 
-### Getting the GPU UUID (for specific-GPU passthrough)
-
-If you have multiple GPUs or want to pin Emby to a specific one:
-
-```bash
-nvidia-smi -L
-```
-
-Output like `GPU 0: GeForce GTX 1660 Ti (UUID: GPU-abc123...)`. Use the UUID in `NVIDIA_VISIBLE_DEVICES` instead of `all`.
-
-## Part 3: Configure Emby to use the encoder
-
-1. Restart the Emby container after adding the Extra Parameters
-2. Open Emby web UI → **Settings** → **Transcoding**
-3. **Hardware acceleration** → select your encoder type
-4. For NVIDIA: also check **Enable Hardware Decoding**
-5. **Save** and restart the Emby container one more time
-
-Verify it's working: start a transcode of any video, watch the Emby dashboard for the active transcode, click it to see the ffmpeg command. Should include `-c:v h264_qsv` / `h264_nvenc` / `h264_vaapi` instead of `libx264`.
-
-## Common Unraid gotchas
-
-### "I see `/dev/dri` in the container but Emby still uses software encoding"
-
-The container can see the device but can't access it - render group GID mismatch. Check the host's actual GID:
-
-```bash
-getent group render
-```
-
-Then update `--group-add NNN` in Extra Parameters with the correct number.
-
-### "NVENC works but only for 3 concurrent streams"
-
-Consumer NVIDIA cards are driver-capped at 3 sessions. For more, apply the [NVENC patch](https://github.com/keylase/nvidia-patch) - it modifies the NVIDIA driver on the Unraid host. The Nvidia Driver plugin has community instructions for applying the patch cleanly. Re-apply after every driver update.
-
-### "My Unraid server is a headless Xeon with no iGPU"
-
-Two options:
-
-1. **Add an Arc A310** (~$70-100 used) - low-profile, single-slot, works via QSV. Drops in any PCIe x8 slot. No drivers needed beyond what's bundled with modern Unraid.
-2. **Stay on software encoding** - tune expectations per [Hardware Requirements](Hardware-Requirements). 2-3 users on a single-CPU system, more on dual-socket boards.
-
-### "N100 mini-PC running Unraid - how many users?"
-
-N100 has strong UHD 24EU iGPU (QSV works great) but only 4 cores without hyperthreading. Enable QSV in Emby for 4-6 concurrent 1080p streams. Without QSV, expect 1-2 users max - the CPU is the bottleneck, not the GPU.
-
-### "Can I share the iGPU between Emby and Frigate / Plex / Jellyfin?"
-
-Yes - `/dev/dri` is not exclusive. Multiple containers can all mount it simultaneously and share the QSV hardware. Each container schedules its own workload on the Video engine. Total aggregate load is what matters (see `intel-gpu-top` for real-time engine utilization).
-
-### "I don't see hardware acceleration options in Emby"
-
-Emby Premiere (paid) unlocks hardware encoding. **Without Premiere, Emby is software-only regardless of your hardware.** This catches a lot of people. Jellyfin (free fork) includes hardware encoding without a license. If you're not willing to buy Premiere, consider switching to Jellyfin - Watch Party is built against Emby but most of the HLS API is shared.
-
-### "Avatars vanish every time I edit the container"
-
-You're missing the `/app/data` and/or `/app/images/avatars` volume
-mounts. Add them per the Part 1 table above. Existing avatars are
-not recoverable - the recovery-code system depends on a row in
-`avatars.db` that's been wiped. Members will need to re-upload or
-re-link their avatars.
-
-### "Container crashes on first start with `IsADirectoryError`"
-
-You forgot to `touch config.json` on the host before starting. Docker
-saw the missing file, saw the mount config, and helpfully created
-`config.json` as a directory. Fix:
-
-1. Stop the container.
-2. `rm -rf /mnt/user/appdata/emby-watchparty/config.json` (removes
-   the accidental directory).
-3. `touch /mnt/user/appdata/emby-watchparty/config.json` (creates
-   the real empty file).
-4. Start the container.
-
-### "Every restart kicks all users out of their party"
-
-You left `SESSION_SECRET` empty. The app boots with a random
-per-process key so every restart invalidates every existing session
-cookie. Fine for local dev; for a persistent Unraid deployment,
-generate a stable secret once:
-
-```bash
-openssl rand -hex 32
-```
-
-Paste the 64-character hex string into the `SESSION_SECRET`
-variable on the container and restart. Post-fix, sessions persist
-across restarts.
-
-## Monitoring hardware encoder usage on Unraid
-
-**Intel/AMD iGPU:**
-```bash
-# Install if needed: nerd-tools → intel-gpu-tools
-intel_gpu_top
-```
-Shows per-engine utilization (Video = QSV, Render/3D = scaler/filter).
-
-**NVIDIA:**
-```bash
-nvidia-smi dmon -s u
-```
-Shows `enc` (NVENC) and `dec` (NVDEC) utilization columns.
-
-Run these while a party is active to see real-time encoder load and confirm multiple streams are actually using the hardware.
-
-## Related pages
-
-- [Hardware Requirements](Hardware-Requirements) - capacity planning numbers
-- [Docker Compose](Deployment-Docker-Compose) - the underlying fragments translated to Unraid Extra Parameters
-- [Troubleshooting](Troubleshooting) - playback issues after the container is running
+Provider references: [Emby hardware acceleration](https://emby.media/support/articles/Hardware-Acceleration-Overview.html), [Jellyfin hardware acceleration](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/). For application symptoms after installation, see [Troubleshooting](Troubleshooting).

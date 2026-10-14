@@ -1,103 +1,58 @@
 # Deployment: TrueNAS CORE
 
-TrueNAS CORE is the original FreeBSD-based TrueNAS. **Hardware-accelerated video encoding is not available on FreeBSD** for any of the encoders Watch Party benefits from (Intel QSV, NVIDIA NVENC, AMD VAAPI). This page covers the options.
+TrueNAS CORE is FreeBSD-based. The official Watch Party image targets **Linux** `amd64` and `arm64`; it cannot run natively in a CORE jail. Keep CORE as storage and run Watch Party on a separate Linux Docker host, or in an appropriate Linux VM. An Emby/Jellyfin server can be elsewhere on the network.
 
-> **Version note.** Examples target Watch Party **2.0**. To stay
-> on 1.x, pin the image tag to `:legacy` (currently 1.6.7) instead
-> of `:latest` - security-only maintenance through 2026-12-31. The
-> CORE story hasn't changed meaningfully between 1.x and 2.0 -
-> both require running Emby in a Linux VM (or accepting CPU-only
-> transcoding) and running Watch Party itself somewhere that has
-> a usable Python 3 + Node toolchain. The jail recipe below is
-> heavier in 2.0 than 1.x because the frontend now needs to be
-> built with Node before serving, so the Linux-VM-with-Docker
-> path is the recommended one. If you're starting fresh on CORE
-> today, seriously consider migrating to SCALE before investing
-> in a CORE-specific deployment.
->
-> The 2.0 breaking changes and required env vars (`SESSION_SECRET`,
-> `SESSION_COOKIE_SECURE`, `CORS_ALLOWED_ORIGINS`, three required
-> volume mounts) are documented in the
-> [Docker Compose guide](Deployment-Docker-Compose) - apply those
-> when running Watch Party inside your Linux VM.
+> Examples use `ghcr.io/oratorian/emby-watchparty:3.0.0`; use that pin only after the image is published. Before the final release, substitute an exact published 3.0 beta tag from the [container package versions](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty), or build `3.0-dev`. See [Home](Home) for release status.
 
-## The core problem
+## Choose where to run the Linux container
 
-FreeBSD does not have ports of:
-- Intel's `iHD` / `i965` VAAPI drivers (no QuickSync)
-- NVIDIA's NVENC userspace libraries (no NVENC)
-- AMD's VAAPI (no VAAPI)
+**A separate supported Linux Docker host** gives Watch Party an ordinary container environment while CORE continues to manage storage. It does not need the media library mounted locally: it requests playback from the configured media server.
 
-The hardware exists on your machine. FreeBSD just can't talk to it in the ways that ffmpeg needs. This is unlikely to change - the Linux media stack is massive and vendor-specific, and porting it to FreeBSD has never been a serious upstream effort.
+**An existing Linux VM** can also run Docker Compose. If considering CORE's built-in virtualization, check the installed release's support status first. The [CORE 13.3 UI documentation](https://www.truenas.com/docs/core/13.3/uireference/printview/) marks virtual machines, jails, and plugins obsolete and unsupported for community users. Do not treat this page as a recommendation to add a new production workload to an unsupported VM feature.
 
-## Your options
+Migrating the NAS to the Linux TrueNAS line is another option, but is a separate storage/platform change. Follow TrueNAS's current migration guidance and backups before doing so. The [TrueNAS SCALE deployment](Deployment-TrueNAS-SCALE) then covers Watch Party's Docker Apps setup.
 
-### Option 1: Migrate to TrueNAS SCALE
+## Configure Watch Party on the Linux host or VM
 
-SCALE is the Linux-based successor to CORE. It supports all the hardware encoders your GPU/iGPU provides. Migration is nontrivial (different pool management, different app ecosystem) but is the path iXsystems actively develops.
+Follow [Docker Compose](Deployment-Docker-Compose) on the Linux machine, keeping the container's `0.0.0.0:5000` bind and one-worker command. Change only its published host port. Keep app databases on storage suitable for SQLite and provide all three writable mounts:
 
-See [Deployment: TrueNAS SCALE](Deployment-TrueNAS-SCALE) after migration.
+| Container path | Storage |
+| --- | --- |
+| `/app/data` | Persistent application data and databases |
+| `/app/images/avatars` | Persistent uploaded avatars |
+| `/app/config.json` | Writable file containing valid JSON |
+| `/app/logs` | Optional persistent file logs |
 
-### Option 2: Run Emby in a Linux VM on top of CORE
+For a fresh install, create `config.json` containing `{}` only when no file exists. Preserve the existing file during migration; an empty file made with `touch` is invalid JSON. Do not assume that backing up the NAS pool captures configuration or virtual disks on a separate Linux host.
 
-CORE supports bhyve VMs. Pass the iGPU or discrete GPU through to a Linux VM, run Emby there, and let hardware encoding work natively inside Linux.
+Set `MEDIA_SERVER_TYPE=emby` or `jellyfin`, a `MEDIA_SERVER_URL` reachable from the Linux container, and the dedicated administrative `MEDIA_SERVER_API_KEY` from that same provider. A CORE jail's address or an external media-server host can be used if reachable; `localhost` refers to Watch Party's own container. Remove retired provider-specific URL/key environment names.
 
-High-level steps:
+Production requires `APP_ENV=production`, a stable `SESSION_SECRET` of at least 32 characters, `SESSION_COOKIE_SECURE=true`, explicit public `CORS_ALLOWED_ORIGINS`, and `ENABLE_HLS_TOKEN_VALIDATION=true`. Generate the signing secret once with `openssl rand -hex 32` and keep it across updates.
 
-1. **Verify IOMMU/VT-d is enabled** in your motherboard BIOS
-2. **Create a Debian or Ubuntu VM** via the CORE web UI
-3. **Isolate the GPU from the host** (bhyve passthrough via `ppt` devices)
-4. **Install NVIDIA drivers or Intel media drivers** in the VM
-5. **Install Emby in the VM** - use standard Linux install or Docker inside the VM
-6. **Point WatchParty at the VM's IP** instead of a local container
+Put a TLS reverse proxy in front and explicitly set `BEHIND_PROXY=true`, with `TRUSTED_PROXY_CIDRS` restricted to its actual connecting addresses as seen inside Watch Party. Do not trust all private networks. Preserve any configured `APP_PREFIX` through the proxy, and use the final HTTPS URL in the browser. See [Configuration](Configuration) and [Reverse Proxy](Reverse-Proxy).
 
-This is significantly more complex than a native SCALE install. If you're not comfortable with bhyve device passthrough, migrating to SCALE is almost always easier.
+## Place GPU access with the media server
 
-### Option 3: Accept software-only transcoding
+Watch Party does not run a local FFmpeg transcoder, so passing a GPU to its VM or container does not accelerate playback. The **Emby or Jellyfin host/container** owns the decoder, encoder, device drivers, and transcoding settings.
 
-If you want to stay on CORE and avoid VM complexity, Emby will transcode on the CPU via libx264. Capacity per [Hardware Requirements](Hardware-Requirements):
+If that provider runs in a Linux VM and hardware acceleration is needed, passthrough must reach **that VM**, followed by device/runtime access inside **that provider's container**. Hardware isolation, IOMMU, and platform support determine whether this is feasible; not every integrated GPU can be assigned safely to a guest. Alternatively, run the provider on a separate supported GPU-capable Linux host and point Watch Party at it.
 
-| CPU | Concurrent users (normal content) |
-|---|---|
-| Xeon E3-1230 v2 (4c/8t, typical CORE box) | 1-2 users |
-| Xeon E5-2690 v4 (14c/28t, high-end) | 4-6 users |
-| EPYC 7313 (16c/32t, modern) | 6-8 users |
-| Ryzen 5950X in NAS duty (16c/32t) | 6-10 users |
+Apply the practical Intel/AMD `/dev/dri` and NVIDIA runtime/device examples in [Docker Compose](Deployment-Docker-Compose#gpu-passthrough-for-the-media-server) on the Linux media-server host. See [Hardware Requirements: hardware acceleration](Hardware-Requirements#hardware-acceleration). Verify an actual transcode in the provider's dashboard and FFmpeg logs; do not infer FreeBSD codec support or fixed viewer capacity from the NAS CPU model.
 
-These are rough numbers for 5-15 Mbps 1080p content. For 4K remux content at 40+ Mbps, halve them.
+## Migration, acceptance, and rollback
 
-## Watch Party container on CORE
+Disable automatic updates and back up the previous image/digest, full environment and deployment configuration, `config.json`, databases, avatars, and optional logs with the application stopped. Preserve VM disk/network configuration as appropriate. Follow [Migration to 3.0](Migration-to-3.0).
 
-Watch Party doesn't need hardware acceleration (it doesn't transcode - Emby does), so where you run it is decoupled from the GPU question.
+On the Linux Docker host, run the read-only preflight with the exact candidate service environment and mounts:
 
-### Recommended: Linux VM with Docker
-
-If you already have a Linux VM for Emby (Option 2 above), just run the Watch Party container in the same VM alongside Emby. Standard Docker compose deployment (see [Deployment-Docker-Compose](Deployment-Docker-Compose)) inside the VM. This is the simplest 2.0 path on CORE.
-
-### Via iocage jail (advanced)
-
-2.0 ships a Vue 3 + TypeScript frontend that must be built with Node (via Vite) before the backend can serve it, plus FastAPI + uvicorn on the backend. A jail-based install needs Python 3.12+ and Node 22+ - neither is currently in the FreeBSD ports tree at the right versions, so this path involves manual toolchain work that's out of scope for this wiki. If you've done it successfully, please contribute the recipe.
-
-The Docker image (`ghcr.io/oratorian/emby-watchparty:latest`) bakes both build steps into a single multi-stage build and is the lowest-friction install. Running that in a Linux VM is significantly easier than trying to reproduce the toolchain inside a jail.
-
-## Monitoring transcode load on CORE
-
-Standard FreeBSD tools work:
-
-```bash
-top -P          # per-core CPU usage
-gstat -p        # disk I/O
-systat -vmstat 1   # overall system
+```sh
+docker compose run --rm --no-deps emby-watchparty \
+  python -m backend.migration_preflight \
+  --root /app --target production --deployment docker
 ```
 
-Watch for Emby's ffmpeg processes pegging cores. If all cores sit at 90%+, you're at capacity. Unlike Linux with QSV/NVENC, there's no GPU engine to check - it's all CPU on CORE.
+Resolve every `ERROR` and `REQUIRED ACTION`, even if the process exits zero, before normal candidate startup.
 
-## Realistic recommendation
+Check `/api/health` and `/api/ready` under the configured public prefix. Health alone can be `200` while setup is required or readiness is `503`. Correct the named production settings, media-server connectivity/API credentials, or writable storage as indicated. Then test playback from two devices, pause/seek, available tracks and quality, reconnecting, and readiness after a restart.
 
-If you're on CORE today and running more than 2 people in a watch party, migrating to SCALE (or a Linux VM) is worth the time. The capacity gain from enabling QSV/NVENC typically goes from 2 users to 6+ on the same hardware, for zero additional CPU cost. That's hard to beat with pure software scaling.
-
-## Related pages
-
-- [Hardware Requirements](Hardware-Requirements) - capacity math
-- [TrueNAS SCALE](Deployment-TrueNAS-SCALE) - after migration
-- [Troubleshooting](Troubleshooting) - playback issues
+Rollback restores the previous Linux container image **and** its matching environment, configuration, network/port/mount settings, and complete application-data backup. A CORE boot-environment rollback alone does not restore a separate Linux application's data. Stop the candidate before restoring; keep the old files and legacy storage. See [Troubleshooting](Troubleshooting) if acceptance fails.

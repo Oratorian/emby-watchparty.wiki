@@ -1,207 +1,106 @@
 # Deployment: TrueNAS SCALE
 
-TrueNAS SCALE (Debian-based, replaced CORE as the primary Linux TrueNAS) supports hardware-accelerated transcoding via its Kubernetes-based Apps system. This page covers both the Watch Party app and making hardware encoding available to Emby.
+This guide uses the Linux TrueNAS Docker Apps system and an existing Emby or Jellyfin server. Watch Party serves and proxies the party; GPU access and transcoding configuration belong to the separate media-server app.
 
-> **Version note.** Examples target Watch Party **2.0**. To stay on
-> 1.x, pin the image tag to `:legacy` (currently 1.6.7) instead of
-> `:latest` - same env vars as 1.x, security-only maintenance
-> through 2026-12-31. See the [Migration guide](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Migration-HowTo.md)
-> when you're ready to move. The 2.0 breaking changes vs 1.x: new
-> image registry (`ghcr.io` instead of Docker Hub), `EMBY_USERNAME`
-> / `EMBY_PASSWORD` are gone (per-user auth is in-app), three new
-> env keys were added in beta18 for session-cookie hardening
-> (`SESSION_SECRET`, `SESSION_COOKIE_SECURE`, `CORS_ALLOWED_ORIGINS`),
-> and three volume mounts are now required (`/app/data`,
-> `/app/images/avatars`, `/app/config.json`).
+> Examples use `ghcr.io/oratorian/emby-watchparty:3.0.0`; use that pin only after the image is published. Before the final release, substitute an exact published 3.0 beta tag from the [container package versions](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty), or build `3.0-dev`. See [Home](Home) for release status.
 
-## TrueNAS SCALE versions
+## Choose the correct Apps workflow
 
-- **Dragonfish (24.04)** and **Electric Eel (24.10)**: Kubernetes-based Apps (the original system)
-- **Fangtooth (25.04+)**: Docker Compose-based Apps (migrated away from K8s)
+**24.10 Electric Eel introduced the Docker Apps backend**, replacing the Kubernetes backend used by 24.04. It did not start with 25.04. This guide targets the Docker-based workflow in 24.10 and later; it does not provide a Kubernetes manifest for older releases. Confirm the workflow supported by your installed version before importing anything. See the [24.10 release notes](https://www.truenas.com/docs/scale/24.10/gettingstarted/scalereleasenotes/) and current [Custom Apps documentation](https://apps.truenas.com/managing-apps/installing-custom-apps/).
 
-If you're on Fangtooth or newer, follow [Deployment: Docker Compose](Deployment-Docker-Compose) - SCALE now uses stock docker-compose syntax under the hood, and the Apps UI is a thin wrapper. The fragments in that guide apply directly.
+Upgrading TrueNAS itself is separate from migrating Watch Party. Follow the platform's current upgrade guidance; do not assume that historical automatic Kubernetes migration remains available.
 
-The sections below cover the K8s-based versions (Dragonfish / Electric Eel).
+## Prepare persistent datasets
 
-## Part 1: Watch Party app
+Create dedicated app storage before opening the installer. Replace `POOL` below with your actual pool/dataset path:
 
-Watch Party doesn't need GPU access, so installing it via a Custom App is straightforward.
+| Host path example | Container path |
+| --- | --- |
+| `/mnt/POOL/emby-watchparty/data` | `/app/data` |
+| `/mnt/POOL/emby-watchparty/images/avatars` | `/app/images/avatars` |
+| `/mnt/POOL/emby-watchparty/config.json` | `/app/config.json` |
+| `/mnt/POOL/emby-watchparty/logs` | `/app/logs`, optional |
 
-### Using Custom App (Launch Docker Image)
+The first three mounts are required and writable. `config.json` must be a **file containing valid JSON**. For a new installation, create it with `{}` only if it does not exist; do not use `touch`. For an upgrade, keep the old file and every stored setting. Confirm dataset permissions match the container's actual running user; do not assume another app's UID/GID applies.
 
-1. **Apps** → **Discover Apps** → **Custom App** (top right)
-2. **Application Name:** `emby-watchparty`
-3. **Image repository:** `ghcr.io/oratorian/emby-watchparty`
-4. **Image tag:** `latest`
+## Install via YAML
 
-### Container configuration
+Use the project's [TrueNAS Custom App manifest](https://github.com/Oratorian/emby-watchparty/blob/3.0-dev/deploy/truenas/custom-app.yml) as a starting point. It wraps the common Compose service with TrueNAS host paths; it is not a catalog app.
 
-**Environment variables (required):**
-| Name | Value |
-|---|---|
-| `EMBY_SERVER_URL` | `http://<emby-app-ip>:8096` |
-| `EMBY_API_KEY` | your Emby admin API key |
-| `SESSION_SECRET` | generate ONCE with `openssl rand -hex 32` on any Linux box, paste the 64-char hex result. Must stay stable across restarts. Empty → ephemeral key + every restart kicks all users out |
-| `SESSION_COOKIE_SECURE` | `true` for HTTPS deployments, `false` for LAN HTTP |
+1. In the Docker Apps interface, open **Apps > Discover Apps > Install via YAML**, following the labels shown by your installed version. Current TrueNAS documentation describes a Compose YAML editor for this workflow.
+2. Give the app a distinct name and paste an edited copy of the manifest.
+3. Replace every `/mnt/POOL` path. Pin the candidate image as described above. Keep `WATCH_PARTY_BIND=0.0.0.0`, `WATCH_PARTY_PORT=5000`, the normal one-worker command, and the container target port `5000`. Change only the published host port if it conflicts with another service.
+4. Fill `MEDIA_SERVER_TYPE=emby` or `jellyfin`, `MEDIA_SERVER_URL`, and `MEDIA_SERVER_API_KEY`. The URL must resolve and connect from this app; a catalog app name is not automatically a shared Docker DNS name. Use a reachable host address when the apps do not share a network.
+5. Set `APP_ENV=production`, a stable `SESSION_SECRET` of at least 32 characters, `SESSION_COOKIE_SECURE=true`, an explicit `CORS_ALLOWED_ORIGINS` public HTTPS origin, and `ENABLE_HLS_TOKEN_VALIDATION=true`.
+6. Uncomment and explicitly set `BEHIND_PROXY`. A TLS reverse proxy means `true`; provide `TRUSTED_PROXY_CIDRS` containing only its actual connecting addresses or narrow dedicated proxy network. Do not trust the entire private address space. Configure [Reverse Proxy](Reverse-Proxy), including WebSockets and any `APP_PREFIX`.
 
-Per-user Emby authentication is an in-app action ("Login to Become
-Host"); the backend never stores user-level credentials at rest.
-`EMBY_USERNAME` / `EMBY_PASSWORD` do not exist in 2.0.
+The generated manifest leaves secrets blank and comments out topology-dependent settings; it must be edited before production use. Replace existing keys rather than adding duplicate YAML keys. Remove retired `EMBY_SERVER_URL`, `EMBY_API_KEY`, `JELLYFIN_SERVER_URL`, and `JELLYFIN_API_KEY` entries. See [Configuration](Configuration).
 
-**Environment variables (advanced, optional):**
-| Name | Value |
-|---|---|
-| `APP_PREFIX` | `/watchparty` for reverse-proxy subpath deployments, empty for root |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated origin allowlist for Socket.IO, or `*` (default) |
-| `SESSION_EXPIRY` | Session cookie lifetime in seconds (default `86400` = 24h) |
+Point any app portal/tile at the **final HTTPS URL**, not the backend's HTTP host port. Restrict that backend port to the proxy or private network. Do not grant Watch Party a GPU, privileged mode, or media-library mounts.
 
-**Networking:**
-- **Port forwarding:** container port `5000` → node port `30500` (or any free port ≥ 9000 on older SCALE versions, or whatever your version allows)
+## Run the read-only preflight
 
-**Storage (three required, one optional):**
-| Host path | Container path |
-|---|---|
-| `/mnt/tank/apps/emby-watchparty/data` | `/app/data` - SQLite `avatars.db` |
-| `/mnt/tank/apps/emby-watchparty/images/avatars` | `/app/images/avatars` - uploaded avatar files |
-| `/mnt/tank/apps/emby-watchparty/config.json` | `/app/config.json` - runtime admin config (**`touch` the host file BEFORE first start**, or SCALE creates it as a directory and the backend crashes) |
-| `/mnt/tank/apps/emby-watchparty/logs` | `/app/logs` (optional, only useful with `LOG_TO_FILE` enabled via `/admin`) |
+Before a 2.x upgrade, disable automatic updates, save the old YAML/image digest/environment/network/port mappings, and snapshot or back up all mapped datasets with Watch Party stopped. Follow [Migration to 3.0](Migration-to-3.0).
 
-Without `/app/data` and `/app/images/avatars`, every container
-recreate wipes every member's chosen avatar - they'll need to
-re-upload or re-link Gravatars. Without `/app/config.json`, every
-`/admin` change is lost on container recreate.
+Before normal candidate startup, temporarily add these settings under the Watch Party service:
 
-Save, install, wait for the container to come up. Access at `http://<truenas-ip>:30500/`.
-
-## Part 2: Emby with hardware acceleration
-
-### Finding the GPU device on TrueNAS SCALE
-
-SSH into your TrueNAS box:
-
-```bash
-ls -la /dev/dri
-getent group render
-getent group video
+```yaml
+command: ["python", "-m", "backend.migration_preflight", "--root", "/app", "--target", "production", "--deployment", "docker"]
+restart: "no"
 ```
 
-Note the render group GID (usually `107` on SCALE, but verify). The `/dev/dri` paths will show `card0` and `renderD128` (or similar).
+Keep the exact candidate image, environment, and mounts. If editing the existing app is awkward, use a temporary Custom App copy with a unique name and no conflicting published port or fixed `container_name`. The preflight needs storage and environment, not a public listening port.
 
-### Installing Emby via TrueCharts or official app
+Deploy the preflight and inspect its logs. Stop for every `ERROR` or `REQUIRED ACTION`, even with exit status zero. `INFO` is context. After resolving all actions, remove the command override, restore `restart: unless-stopped`, and deploy the normal app.
 
-The official Emby app and TrueCharts' Emby chart both support GPU passthrough. Configuration varies slightly between them.
+Check `/api/health` and `/api/ready` through the final public URL, including any prefix. `setup_required` means production configuration is incomplete; normal routes intentionally return 503. Health `ok` with readiness `not_ready` can indicate media-server connectivity, rejected API credentials, or writable-storage problems. Complete the two-device playback and restart checks in [Docker Compose](Deployment-Docker-Compose#verify-the-deployment).
 
-#### Official Emby app (Dragonfish / Electric Eel)
+## GPU passthrough to the media-server app
 
-1. Install Emby from the Apps catalog
-2. Edit app config after install
-3. **GPU Configuration** section: enable **Intel GPU** or **NVIDIA GPU** as appropriate
-4. For NVIDIA: select the GPU UUID from the dropdown (populated from `nvidia-smi -L`)
+The following changes are for **Emby or Jellyfin**, not Watch Party. Keep the media server's own library and configuration mounts. See [Hardware Requirements: hardware acceleration](Hardware-Requirements#hardware-acceleration).
 
-Save and restart. The app system handles the device passthrough and group memberships automatically.
+### Intel Quick Sync and AMD VAAPI
 
-#### TrueCharts Emby chart
+Verify the TrueNAS host exposes `/dev/dri`, and identify the actual `render`/`video` groups and ownership with `ls -l /dev/dri` and `getent group render` / `getent group video`. In a YAML Custom App, merge this into the media-server service, replacing the group placeholders with those numeric IDs:
 
-TrueCharts was deprecated for SCALE in late 2024 but many users still have it installed. If you're using it:
-
-1. Edit the Emby chart configuration
-2. **Advanced** → **GPU Configuration**
-3. Enable the appropriate passthrough option
-4. For custom GID: **Security Context** → add supplemental group for render GID
-
-### Manual Custom App approach (if not using charts)
-
-For full control, install Emby as a Custom App with explicit device passthrough:
-
-**Container config:**
-- **Image:** `emby/embyserver:latest`
-- **Environment:**
-  - `UID=568` (TrueNAS default `apps` user)
-  - `GID=568`
-  - `GIDLIST=107` (the render GID you found above)
-
-**Storage:**
-- Host path `/dev/dri` → container `/dev/dri` (mount as device, not volume - use the "Additional Storage" section)
-
-**Pod security context:**
-- Supplemental groups: `[107]` (or whatever your render GID is)
-
-### NVIDIA on SCALE
-
-SCALE bundles NVIDIA drivers for supported GPUs. Verify detection:
-
-```bash
-sudo nvidia-smi
+```yaml
+services:
+  media-server:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "REPLACE_WITH_RENDER_GID"
+      - "REPLACE_WITH_VIDEO_GID"
 ```
 
-If that works, the Apps system can pass the GPU through. When creating or editing the Emby app:
+`media-server` is a placeholder for the existing Emby/Jellyfin service. A device belongs under `devices`, not as a media-storage bind mount. If the chosen image uses its own runtime-user variables, configure those supplementary groups too. For a catalog-installed media server, use that app's supported GPU allocation controls instead of editing generated platform files.
 
-- **GPU Resources:** select your NVIDIA GPU
-- **Environment variables** (add if not auto-set):
-  - `NVIDIA_VISIBLE_DEVICES=all`
-  - `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility`
+### NVIDIA NVENC/NVDEC
 
-The `video` capability is required for NVENC/NVDEC - without it you'll see CUDA working but h264_nvenc will fail to initialize, and Emby will silently fall back to software.
+Use the driver and GPU allocation workflow supported by your TrueNAS release. Confirm `nvidia-smi -L` identifies the GPU on the host. For a media-server YAML Custom App on a host with the NVIDIA Docker runtime configured, use:
 
-### NVENC patch on SCALE
-
-To lift the consumer 3-session cap, apply the [NVENC patch](https://github.com/keylase/nvidia-patch) to the host SCALE OS. The patch modifies the NVIDIA driver shared libraries - not trivial on SCALE because the driver is part of the read-only SCALE image.
-
-Community workaround: use the init scripts feature to reapply the patch after every boot and driver update. Search the TrueNAS forums for "nvenc patch scale" for current working approaches. This is out-of-scope for this wiki but worth knowing it's possible.
-
-## Part 3: Configure Emby to use the encoder
-
-Same as all other platforms:
-
-1. Emby web UI → **Settings** → **Transcoding**
-2. **Hardware acceleration** → select encoder
-3. Enable **Hardware Decoding** for NVIDIA
-4. Restart Emby app
-5. Verify with an active transcode in Emby's dashboard (look for `-c:v h264_qsv` / `h264_nvenc` / `h264_vaapi` in the ffmpeg command)
-
-## Part 4: Networking between WatchParty and Emby
-
-Both apps run in Kubernetes pods, so container-to-container networking uses the cluster IP, not the TrueNAS host IP.
-
-**Find the Emby service IP:**
-```bash
-sudo k3s kubectl get svc -A | grep emby
+```yaml
+services:
+  media-server:
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["GPU-REPLACE-WITH-ACTUAL-UUID"]
+              capabilities: [gpu]
 ```
 
-Output will show something like `emby-ix-chart` with a Cluster-IP and port. Use that in WatchParty's `EMBY_SERVER_URL`:
+Use the actual UUID; do not combine `device_ids` with `count`. A container's `nvidia-smi` working does not prove video-codec libraries are available, which is why `video` is included. Follow the platform's supported driver setup rather than installing arbitrary packages into the appliance OS. See [Docker's GPU reservation documentation](https://docs.docker.com/compose/how-tos/gpu-support/).
 
-```
-EMBY_SERVER_URL=http://10.43.123.45:8096
-```
+Restart Emby/Jellyfin, select its appropriate hardware encoder in transcoding settings, and deliberately start a video transcode by lowering quality. Check the **media server's** dashboard and FFmpeg logs for `h264_qsv`, `h264_vaapi`, or `h264_nvenc`; a stream copy does not test encoding. Test subtitle burn-in and tone mapping on your own content. Driver/codec support and real workload determine capacity.
 
-Alternatively, expose Emby's port to the node (NodePort service) and use `http://<truenas-ip>:<nodeport>`.
+## Update and rollback
 
-On Fangtooth (Docker-based apps), containers can reach each other via the Docker network using container names: `http://emby:8096`.
+For every update, retain the prior YAML, environment, image digest, and a consistent snapshot or backup of each host-path dataset. Rerun preflight with the candidate before accepting it.
 
-## Common SCALE gotchas
+Rollback restores **all** of those: stop the candidate, restore its previous app configuration and image, and restore the matching host-path data/config/avatar backup. An Apps UI rollback or a changed image tag is not a replacement for restoring separately managed host-path datasets. Keep legacy configuration and data; do not delete them after migration.
 
-### "GPU shows up in `nvidia-smi` but Emby still uses software"
-
-Same issue as Docker Compose - missing `video` capability. Check the Emby app's env vars and make sure `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` is set.
-
-### "Apps can't see /dev/dri"
-
-Custom Apps on K8s SCALE don't get `/dev/dri` automatically. You need to explicitly add it as a host-path volume with `hostPath: /dev/dri` and mount as a device, not a filesystem volume.
-
-### "Works then stops after SCALE update"
-
-SCALE updates can reset Apps configurations or rename service IPs. After any major update, verify:
-
-1. Emby still has GPU access (Settings → Transcoding → Hardware acceleration still set)
-2. WatchParty's `EMBY_SERVER_URL` still resolves (the Emby cluster IP may have changed)
-
-### "I'm on Fangtooth and nothing in this guide works"
-
-Fangtooth moved away from K8s. Follow [Docker Compose deployment](Deployment-Docker-Compose) - the fragments in that guide translate directly to Fangtooth's app UI.
-
-## Related pages
-
-- [Hardware Requirements](Hardware-Requirements) - capacity planning
-- [Docker Compose](Deployment-Docker-Compose) - underlying pattern, applies directly to Fangtooth
-- [TrueNAS CORE](Deployment-TrueNAS-CORE) - if you're on the FreeBSD-based older TrueNAS
-- [Troubleshooting](Troubleshooting) - after install issues
+Saved YAML, environment fields, and container inspection can reveal secrets. Share only redacted configuration and relevant logs. See [Troubleshooting](Troubleshooting) for application diagnosis.
