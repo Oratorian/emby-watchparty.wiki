@@ -1,382 +1,180 @@
 # Deployment: Docker Compose
 
-This page covers Docker Compose deployment for both the **Watch
-Party** container and the **Emby server** container. Most of the
-hardware-acceleration setup is on the Emby side - Watch Party
-itself is a pure HTTP/WebSocket proxy and needs no special device
-access.
+Run Watch Party alongside an existing Emby or Jellyfin server. The media server reads your media and performs any transcoding. Watch Party serves the browser app, coordinates the party, and proxies playback; it needs no GPU, media-library mount, or privileged container.
 
-> **Version note.** Examples target **2.0**. Pull from
-> `ghcr.io/oratorian/emby-watchparty:latest` for the current 2.0
-> stable, or pin to `:2.0.0`. For 1.x, use the `:legacy` tag
-> (currently pinned to 1.6.7) and see the [Migration guide](https://github.com/Oratorian/emby-watchparty/blob/main/docs/Migration-HowTo.md)
-> before switching. The 2.0 breaking changes: `EMBY_USERNAME` /
-> `EMBY_PASSWORD` are gone from env (per-user auth is now an in-app
-> action), three new env keys were added in beta18 for session-cookie
-> hardening (`SESSION_SECRET`, `SESSION_COOKIE_SECURE`,
-> `CORS_ALLOWED_ORIGINS`), and three volume mounts are now required
-> (`/app/data`, `/app/images/avatars`, `/app/config.json`).
+> Examples use `ghcr.io/oratorian/emby-watchparty:3.0.0`; use that pin only after the image is published. Before the final release, substitute an exact published 3.0 beta tag from the [container package versions](https://github.com/Oratorian/emby-watchparty/pkgs/container/emby-watchparty), or build `3.0-dev`. Beta images can be published without a GitHub Release. See [Home](Home) for release status.
 
-## Watch Party container (minimal)
+## Before starting
 
-Watch Party runs on a slim Python 3.12 base. It needs to reach the
-Emby server, accept client connections, and persist avatars across
-restarts.
+Use a Docker host supported by the image: Linux `amd64` or `arm64`. The supplied container listens on `0.0.0.0:5000` and runs one worker. Keep its normal command and container-side port; change only the published host port if necessary.
+
+Production requires a public HTTPS URL. A reverse proxy can terminate TLS and forward HTTP to the container. Restrict the published backend port to the proxy or private network. Configure [Reverse Proxy](Reverse-Proxy) before inviting viewers.
+
+For an existing installation, follow [Migration to 3.0](Migration-to-3.0) first. Disable automatic updates, record the old image tag or digest and all networks/ports/mounts, and back up the full installation while it is stopped. Keep the previous image, Compose file, environment, `config.json`, data, avatars, and optional logs.
+
+## Create the installation
+
+For a fresh installation, create a private directory and prepare persistent storage:
+
+```sh
+mkdir -p data images/avatars logs
+if [ ! -e config.json ]; then
+  printf '%s\n' '{}' > config.json
+fi
+```
+
+`config.json` must be a writable **file containing valid JSON**, not an empty file or directory. Do not use `touch`: an empty file is quarantined as `config.json.corrupt-<timestamp>`. On an upgrade, retain the existing file and its settings.
+
+Save this as `docker-compose.yml`, replacing the image tag as explained above:
 
 ```yaml
 services:
   emby-watchparty:
-    image: ghcr.io/oratorian/emby-watchparty:latest
+    image: ghcr.io/oratorian/emby-watchparty:3.0.0
     container_name: emby-watchparty
-    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      WATCH_PARTY_BIND: "0.0.0.0"
+      WATCH_PARTY_PORT: "5000"
     ports:
       - "5000:5000"
-    environment:
-      - EMBY_SERVER_URL=http://emby:8096
-      - EMBY_API_KEY=your-admin-api-key-here
-      # Session cookie hardening (new in beta18). Generate ONCE with
-      # `openssl rand -hex 32` and paste the 64-char hex result; must
-      # persist across restarts or every user is kicked out on every
-      # boot. Leave empty for local dev only; production MUST set it.
-      - SESSION_SECRET=paste-openssl-rand-hex-32-output-here
-      # `true` for HTTPS deployments (Secure flag). `false` for local
-      # http://localhost dev; wrong choice locks users out.
-      - SESSION_COOKIE_SECURE=false
-      # Comma-separated Socket.IO origin allowlist, or `*` for all.
-      - CORS_ALLOWED_ORIGINS=*
-    volumes:
-      # All three REQUIRED for a clean 2.0 deployment:
-      - ./data:/app/data                       # SQLite avatars.db
-      - ./images/avatars:/app/images/avatars   # uploaded avatar images
-      # Runtime admin config. `touch config.json` on the host BEFORE
-      # first `docker compose up`, otherwise Docker creates it as a
-      # DIRECTORY and the backend crashes on first write.
-      - ./config.json:/app/config.json
-      # Optional: persist file logs (only useful when /admin's
-      # LOG_TO_FILE is enabled; default is console-only).
-      - ./logs:/app/logs
-    depends_on:
-      - emby
-    networks:
-      - watchparty-net
-
-networks:
-  watchparty-net:
-    driver: bridge
-```
-
-That's the entire Watch Party container. **No GPU access needed.**
-
-**Note on credentials.** Only the **admin API key** is required.
-Per-user authentication is an in-app action: any party member clicks
-"Login to Become Host" inside the party and supplies their own Emby
-credentials. The backend never stores long-lived user credentials at
-rest, only the admin server key.
-
-Create a dedicated Emby user for whoever will be host so library
-permissions can be scoped and revoked independently of their
-personal account - the host's session is what touches your media.
-
-## Why those volume mounts matter
-
-- **`/app/data`** (required) - holds `avatars.db`, the SQLite
-  database that maps each member's persistent UUID to their chosen
-  avatar / Gravatar / recovery-code hash. **Without this mount,
-  every container recreate wipes every member's avatar.**
-- **`/app/images/avatars`** (required) - uploaded avatar images.
-  Same wipe story if missing.
-- **`/app/config.json`** (required) - the runtime admin panel
-  persists here. Without it, every `/admin` change survives restarts
-  of the same container but is wiped on recreate. `touch config.json`
-  on the host BEFORE the first `docker compose up` - otherwise
-  Docker silently creates it as a directory and the backend crashes.
-- **`/app/logs`** (optional) - only useful if you enable
-  `LOG_TO_FILE` in `/admin`. Default is console-only (captured by
-  `docker logs`).
-
-## Reverse-proxy (subpath) deployment
-
-If you want to serve Watch Party at a subpath (e.g.
-`https://example.com/watchparty/`), set `APP_PREFIX` in the
-environment:
-
-```yaml
-    environment:
-      - EMBY_SERVER_URL=http://emby:8096
-      - EMBY_API_KEY=your-admin-api-key-here
-      - SESSION_SECRET=paste-openssl-rand-hex-32-output-here
-      - SESSION_COOKIE_SECURE=true
-      - CORS_ALLOWED_ORIGINS=https://example.com
-      - APP_PREFIX=/watchparty
-```
-
-Then point your reverse proxy at the container with the prefix
-**preserved in the upstream path** (do NOT strip it - the backend
-mounts itself under that prefix and handles the SPA routing). The
-Vite-built frontend reads the prefix at runtime via an injected
-global, so one image works for any subpath without a rebuild.
-
-## Emby container - hardware acceleration setup
-
-This is where the real configuration work lives. Pick the fragment
-matching your GPU.
-
-### Intel QuickSync (iGPU)
-
-```yaml
-services:
-  emby:
-    image: emby/embyserver:latest
-    container_name: emby
-    restart: unless-stopped
-    ports:
-      - "8096:8096"
-    environment:
-      - UID=1000
-      - GID=1000
-      - GIDLIST=100,109
-    devices:
-      - /dev/dri:/dev/dri
-    group_add:
-      - "109"
-    volumes:
-      - ./emby-config:/config
-      - /path/to/media:/media
-    networks:
-      - watchparty-net
-```
-
-**Critical detail:** `109` is the `render` group GID on
-Debian/Ubuntu. This varies by distro:
-
-```bash
-getent group render
-```
-
-Use the GID that command returns for your host. On Alpine it's
-often `104`, on some Arch installs `989`. If the container can see
-`/dev/dri` but gets permission-denied errors when ffmpeg opens it,
-the render group GID is wrong.
-
-### NVIDIA NVENC
-
-Requires `nvidia-container-toolkit` installed on the host first:
-
-```bash
-# Ubuntu/Debian
-curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-sudo apt update && sudo apt install -y nvidia-container-toolkit
-sudo nvidia-ctk runtime configure --runtime=docker
-sudo systemctl restart docker
-```
-
-Compose fragment:
-
-```yaml
-services:
-  emby:
-    image: emby/embyserver:latest
-    container_name: emby
-    restart: unless-stopped
-    runtime: nvidia
-    ports:
-      - "8096:8096"
-    environment:
-      - UID=1000
-      - GID=1000
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
-    volumes:
-      - ./emby-config:/config
-      - /path/to/media:/media
-    networks:
-      - watchparty-net
-```
-
-**Critical detail:** the `video` capability is the one most guides
-miss. Without it NVENC and NVDEC are not exposed to the container
-even though `nvidia-smi` inside the container will work and CUDA
-will be available. Symptom: Emby's ffmpeg falls back silently to
-libx264.
-
-### AMD VAAPI
-
-Same device passthrough as Intel QSV - AMD and Intel share
-`/dev/dri`:
-
-```yaml
-services:
-  emby:
-    image: emby/embyserver:latest
-    container_name: emby
-    restart: unless-stopped
-    ports:
-      - "8096:8096"
-    environment:
-      - UID=1000
-      - GID=1000
-      - GIDLIST=100,109,44
-    devices:
-      - /dev/dri:/dev/dri
-    group_add:
-      - "109"   # render group
-      - "44"    # video group
-    volumes:
-      - ./emby-config:/config
-      - /path/to/media:/media
-    networks:
-      - watchparty-net
-```
-
-AMD drivers additionally need the `video` group (`44` on most
-distros - verify with `getent group video`) for legacy access paths.
-
-### Apple Silicon (VideoToolbox)
-
-macOS doesn't run Docker containers natively - Docker Desktop runs
-them in a Linux VM, and **VideoToolbox is not available inside that
-VM**. If you're on Apple Silicon:
-
-1. Run Emby as a native `.app` on the host (not in Docker) to get
-   VideoToolbox.
-2. Run Watch Party in Docker (fine, no GPU needed) and point it at
-   the host Emby via `host.docker.internal:8096`.
-
-### Software only (no hardware encoding)
-
-Omit `devices`, `runtime`, and `group_add`. Emby will fall back to
-libx264:
-
-```yaml
-services:
-  emby:
-    image: emby/embyserver:latest
-    container_name: emby
-    restart: unless-stopped
-    ports:
-      - "8096:8096"
-    environment:
-      - UID=1000
-      - GID=1000
-    volumes:
-      - ./emby-config:/config
-      - /path/to/media:/media
-    networks:
-      - watchparty-net
-```
-
-In 2.0 every viewer counts as a full transcode (per-user model), so
-software-only setups are more capacity-constrained than they were
-under 1.x's shared-transcode model. Expect 2-6 concurrent users
-depending on CPU and content bitrate. See
-[Hardware Requirements](Hardware-Requirements).
-
-## Full stack example: Watch Party + Emby + Intel QSV
-
-```yaml
-services:
-  emby:
-    image: emby/embyserver:latest
-    container_name: emby
-    restart: unless-stopped
-    ports:
-      - "8096:8096"
-    environment:
-      - UID=1000
-      - GID=1000
-      - GIDLIST=100,109
-    devices:
-      - /dev/dri:/dev/dri
-    group_add:
-      - "109"
-    volumes:
-      - ./emby-config:/config
-      - /path/to/media:/media
-    networks:
-      - watchparty-net
-
-  emby-watchparty:
-    image: ghcr.io/oratorian/emby-watchparty:latest
-    container_name: emby-watchparty
-    restart: unless-stopped
-    ports:
-      - "5000:5000"
-    environment:
-      - EMBY_SERVER_URL=http://emby:8096
-      - EMBY_API_KEY=your-admin-api-key-here
-      - SESSION_SECRET=paste-openssl-rand-hex-32-output-here
-      - SESSION_COOKIE_SECURE=false
-      - CORS_ALLOWED_ORIGINS=*
     volumes:
       - ./data:/app/data
       - ./images/avatars:/app/images/avatars
       - ./config.json:/app/config.json
       - ./logs:/app/logs
-    depends_on:
-      - emby
-    networks:
-      - watchparty-net
-
-networks:
-  watchparty-net:
-    driver: bridge
+    restart: unless-stopped
 ```
 
-## Verifying hardware acceleration is working
+Save this as `.env`. Fill both blank secrets and replace every example address with your deployment's values:
 
-After `docker compose up`:
+```dotenv
+APP_ENV=production
+MEDIA_SERVER_TYPE=emby
+MEDIA_SERVER_URL=http://192.0.2.10:8096
+MEDIA_SERVER_API_KEY=
+SESSION_SECRET=
+SESSION_COOKIE_SECURE=true
+CORS_ALLOWED_ORIGINS=https://watchparty.example.com
+ENABLE_HLS_TOKEN_VALIDATION=true
+BEHIND_PROXY=true
+TRUSTED_PROXY_CIDRS=192.0.2.20/32
+SESSION_EXPIRY=86400
+APP_PREFIX=
+```
 
-1. Open Emby web UI.
-2. Settings → Transcoding → Hardware acceleration → select your encoder.
-3. Restart Emby: `docker compose restart emby`.
-4. Start a transcode (any video - pick something via Watch Party).
-5. Emby dashboard → Active transcodes → click the transcode → look
-   at the ffmpeg command.
+- Set `MEDIA_SERVER_TYPE` to `emby` or `jellyfin`. The URL must be reachable **from the container**, and the dedicated administrative API key must come from that same server. `localhost` inside the container means Watch Party itself. A name such as `http://emby:8096` works only when both services share a Docker network where that name resolves.
+- Generate `SESSION_SECRET` once with `openssl rand -hex 32`, paste its output into the blank field, and retain it across updates. Production requires at least 32 characters.
+- `CORS_ALLOWED_ORIGINS` lists the exact public origin, including scheme and any nondefault port, without a path. Production rejects `*`. For a subpath, use `APP_PREFIX=/watchparty` and keep the origin unchanged.
+- Declare `BEHIND_PROXY` explicitly. This example has a TLS proxy, so it is `true`. Replace `192.0.2.20/32` with the proxy's actual connecting address as seen by Watch Party, or the narrowest network covering only your proxies. A host proxy may arrive through a Docker gateway; do not assume its peer address is loopback. Do not trust all private networks or `0.0.0.0/0`. See [Reverse Proxy](Reverse-Proxy).
+- Production requires `SESSION_COOKIE_SECURE=true` and `ENABLE_HLS_TOKEN_VALIDATION=true`. Use the HTTPS URL in the browser; an HTTP upstream connection from the TLS proxy is fine. An ordinary HTTP LAN URL cannot sustain a production party session.
 
-You should see:
+The retired variables `EMBY_SERVER_URL`, `EMBY_API_KEY`, `JELLYFIN_SERVER_URL`, and `JELLYFIN_API_KEY` are rejected in 3.0. Remove them from both `.env` and any service `environment:` entries. All boot-setting changes require container recreation. See [Configuration](Configuration) for the complete contract.
 
-- `-c:v h264_qsv` (Intel)
-- `-c:v h264_nvenc` (NVIDIA)
-- `-c:v h264_vaapi` (AMD)
-- `-c:v h264_videotoolbox` (Apple Silicon - only if not running in
-  Docker)
+## Check before normal startup
 
-If you see `-c:v libx264`, hardware acceleration is not active.
-Common causes:
+Pull the selected published image, then run the read-only migration preflight with the candidate service's exact environment and mounts:
 
-- `/dev/dri` not mounted in the container.
-- Wrong render group GID.
-- Missing `video` capability for NVIDIA.
-- Emby didn't restart after the settings change.
-- Hardware acceleration not selected in Emby's settings.
+```sh
+docker compose pull emby-watchparty
+docker compose run --rm --no-deps emby-watchparty \
+  python -m backend.migration_preflight \
+  --root /app --target production --deployment docker
+```
 
-If Emby shows `-c:v copy` (stream-copy), Emby decided the source
-file's bitrate / codec was within the cap and is passing it through
-verbatim. This is FINE for most sources and is the 2.0 default;
-flip the `/admin` "Force Transcode" toggle if you specifically need
-uniform 6-second segments (e.g. because Skip Intro / large scrub
-seeks are restarting playback from 0 on a stream-copied source).
+Stop for every `ERROR` or `REQUIRED ACTION`. An exit status of zero can still accompany a required action. Review `INFO` entries as context. The preflight checks the existing configuration without rewriting it. Do not bypass a blocked migration by replacing the old `config.json` with `{}`.
 
-## Troubleshooting container-level issues
+After resolving the report:
 
-See [Troubleshooting](Troubleshooting) for playback issues. The most
-common Docker-specific problem is GID mismatch on `/dev/dri` - fix
-is always "check what group owns the device node on the host, add
-that GID to the container".
+```sh
+docker compose up -d emby-watchparty
+docker compose logs --tail=100 emby-watchparty
+```
 
-Two 2.0-specific gotchas worth checking on first deploy:
+## Verify the deployment
 
-- Forgetting the `/app/data` and `/app/images/avatars` mounts looks
-  like everything works fine until the first container recreate, at
-  which point every member's chosen avatar is wiped.
-- Forgetting to `touch config.json` on the host before starting: Docker
-  silently creates it as a directory and the backend crashes on
-  first write to the admin config. Symptom: startup logs mention
-  `IsADirectoryError` around `config.json`. Fix: stop the container,
-  `rm -rf` the accidental directory, `touch config.json`, restart.
-- Leaving `SESSION_SECRET` empty: the app boots with a loud warning
-  and generates an ephemeral per-process key. Every restart kicks
-  every user out with a 401 and forces them to re-join. Fine for
-  local dev, catastrophic in production. Generate once with
-  `openssl rand -hex 32` and paste it in.
+Query the HTTPS public URL, including `APP_PREFIX` if set:
+
+```sh
+curl -fsS https://watchparty.example.com/api/health
+curl -fsS https://watchparty.example.com/api/ready
+```
+
+| Health response | Readiness response | Action |
+| --- | --- | --- |
+| `200`, `ok` | `200`, `ready` | Continue to playback checks. |
+| `200`, `ok` | `503`, `not_ready` | Check media-server reachability, API-key validity, and writable storage. |
+| `200`, `setup_required` | `503`, `setup_required` | Correct production settings named in container stderr. Normal routes fail closed with 503. |
+| Connection failure | Connection failure | Check container startup, port mapping, DNS, and proxy routing. |
+
+A healthy process alone does not prove playback is ready. Create a party through the final HTTPS URL, join from another device, and test playback, pause/resume, seeking, audio/subtitles, quality changes, and reconnecting. Restart once and repeat readiness. Jellyfin playback uses HLS; progressive files, Live TV, and SyncPlay are outside its supported path. See [User Guide](User-Guide) and [Troubleshooting](Troubleshooting).
+
+## GPU passthrough for the media server
+
+Apply these additions to your **Emby or Jellyfin service**, which runs FFmpeg. Keep Watch Party as configured above. Its backend requests streams from the selected provider and proxies the result; it does not launch a local FFmpeg transcoder. See [Hardware Requirements: hardware acceleration](Hardware-Requirements#hardware-acceleration) for codec support and verification.
+
+### Intel Quick Sync and AMD VAAPI
+
+On the Docker host, identify the actual devices and groups:
+
+```sh
+ls -l /dev/dri
+getent group render
+getent group video
+```
+
+Merge this fragment into the existing media-server service, replacing the two group variables with the numeric groups that own its device nodes. `media-server` is a placeholder for your existing `emby` or `jellyfin` service; keep that service's own image, media mounts, and persistent configuration:
+
+```yaml
+services:
+  media-server:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID}"
+      - "${VIDEO_GID}"
+```
+
+The GPU must be supported by the host driver and the media-server image. A visible device without read/write permission is insufficient. For an image that uses its own user-management variables, such as Emby's `GIDLIST`, include the required device-group IDs there as well. Do not copy another host's fixed `109`, `107`, or `44` values.
+
+Select Intel QSV or the appropriate VAAPI backend in the media server's transcoding settings. AMD on Linux normally uses VAAPI. Follow the provider's [Emby Linux guidance](https://emby.media/support/articles/Hardware-Acceleration-Overview.html) or [Jellyfin hardware guidance](https://jellyfin.org/docs/general/post-install/transcoding/hardware-acceleration/) for the driver and codec combination.
+
+### NVIDIA NVENC and NVDEC
+
+Install a supported NVIDIA host driver and configure [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for Docker first. Confirm the host sees the GPU with `nvidia-smi`. Merge this into the media-server service:
+
+```yaml
+services:
+  media-server:
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+```
+
+For a specific GPU, replace `count: 1` with `device_ids: ["GPU-REPLACE-WITH-ACTUAL-UUID"]`; never set both. Obtain the UUID with `nvidia-smi -L`. The `video` capability supplies the video-codec libraries; `nvidia-smi` alone does not prove NVENC works. These reservations are supported by [Docker Compose's GPU configuration](https://docs.docker.com/compose/how-tos/gpu-support/).
+
+Enable the NVIDIA encoder/decoder in Emby or Jellyfin, then force a real video transcode by selecting a lower quality. Inspect that server's playback dashboard and FFmpeg log for a hardware encoder such as `h264_qsv`, `h264_vaapi`, or `h264_nvenc`. Also verify subtitles and tone mapping on representative content; CPU work can remain even with GPU encoding enabled. An ordinary stream copy will not exercise the encoder.
+
+## Persistence, updates, and rollback
+
+| Container path | Preserve |
+| --- | --- |
+| `/app/data` | Application databases, including avatar identity and recovery metadata. |
+| `/app/images/avatars` | Uploaded avatar files. |
+| `/app/config.json` | Runtime admin settings. |
+| `/app/logs` | Optional file logs when enabled. |
+
+The first three mounts are required and must be writable. Record their exact host paths before recreating the container. Back up database files with the application stopped, or use a consistent snapshot.
+
+For each update, record the running image digest, back up all configuration and storage, pull the candidate, rerun preflight, and recreate only Watch Party. Keep the old version until the complete playback acceptance succeeds.
+
+Rollback restores **the previous image and its complete matching configuration and storage backup**, including `.env`, Compose/network/port settings, `config.json`, data, and avatars. Stop the candidate before restoring. Changing the image alone is not a data rollback. Keep the old backup and legacy files.
+
+Environment files, `docker inspect`, and rendered `docker compose config` output can expose secrets. Share only redacted configuration and relevant log messages.
