@@ -104,7 +104,7 @@ Boot values cannot be changed through the runtime configuration API. In particul
 
 ## Persistence and process model
 
-Preserve writable `/app/config.json`, `/app/data`, and `/app/images/avatars`. The config mount must be a file containing valid JSON; an empty file is not valid JSON. Keep an existing installation's config file rather than replacing it with `{}`.
+Preserve writable `/app/config.json`, `/app/data`, and `/app/images/avatars`. The config mount must be a file containing valid JSON; a zero-byte file made by `touch` is not valid JSON. With the container stopped, the [guarded preparation command](Deployment-Docker-Compose#create-the-installation) can initialize a missing or zero-byte file with `{}`. Preserve every nonempty existing config rather than replacing it. A directory at the config path must be corrected before recreating the container; do not delete appdata to repair it.
 
 Run one Watchparty worker and one application instance for a deployment. Parties, administrator sessions, HLS grants, and rate-limit buckets are process-local. Multiple workers or independent replicas do not share that state. A restart ends active parties; stable signing secrets preserve cookie signing identity, not room memory.
 

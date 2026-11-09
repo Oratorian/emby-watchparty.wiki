@@ -188,6 +188,16 @@ Skip Intro depends on the selected media server returning intro segment metadata
 
 Check that `/app/data`, `/app/images/avatars`, and `/app/config.json` are mapped to persistent storage and writable by the container. The host-side `config.json` must be a **file**, containing valid JSON, rather than a directory accidentally created by a bind mount.
 
+If startup fails with a Docker mount or generic bad-parameter error before Watch
+Party produces application logs, inspect the exact host source for `/app/config.json`.
+Docker can create a missing `-v` source path as a directory. Stop the container,
+preserve any contents of that mistakenly created path, correct it to the intended
+file, and recreate the container from its saved template or Compose configuration.
+Do not delete the appdata directory. If the source is only a zero-byte file made
+with `touch`, initialize it using the [guarded preparation command](Deployment-Docker-Compose#create-the-installation).
+That command leaves every nonempty config unchanged; malformed nonempty JSON needs
+inspection or restoration from a backup, not an automatic reset to `{}`.
+
 For an existing installation, preserve its files and mounts. Do not replace the database or configuration with an empty file to diagnose persistence. Restore from your backup if data was lost. See your [deployment guide](Deployment-Docker-Compose) and [Migration to 3.0](Migration-to-3.0).
 
 ## Reporting a reproducible problem

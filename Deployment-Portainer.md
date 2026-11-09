@@ -15,7 +15,7 @@ Create persistent directories and a valid `config.json` **on the Docker endpoint
 | `/srv/emby-watchparty/config.json` | `/app/config.json`, required writable file |
 | `/srv/emby-watchparty/logs` | `/app/logs`, optional |
 
-For a fresh installation, create `config.json` containing `{}` only when the path does not exist. Do not use `touch`: an empty file is invalid JSON. On migration, preserve the existing file and its settings. Verify file-versus-directory type and permissions before deployment.
+With the container stopped, create `config.json` containing `{}` only if it is missing or a zero-byte regular file. Use the [guarded preparation command](Deployment-Docker-Compose#create-the-installation) at the actual endpoint host path. Do not use `touch`: an empty file is invalid JSON. On migration, preserve every nonempty config and its settings. Verify file-versus-directory type and permissions before deployment; correct a mount mismatch before recreating the container without deleting appdata.
 
 ## Add the stack
 

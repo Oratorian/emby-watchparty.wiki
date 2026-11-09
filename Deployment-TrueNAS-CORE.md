@@ -23,7 +23,7 @@ Follow [Docker Compose](Deployment-Docker-Compose) on the Linux machine, keeping
 | `/app/config.json` | Writable file containing valid JSON |
 | `/app/logs` | Optional persistent file logs |
 
-For a fresh install, create `config.json` containing `{}` only when no file exists. Preserve the existing file during migration; an empty file made with `touch` is invalid JSON. Do not assume that backing up the NAS pool captures configuration or virtual disks on a separate Linux host.
+With the container stopped, create `config.json` containing `{}` only if it is missing or a zero-byte regular file, using the [guarded preparation command](Deployment-Docker-Compose#create-the-installation) on the Linux Docker host. Preserve every nonempty config during migration; an empty file made with `touch` is invalid JSON. Correct a file/directory mount mismatch before recreating the container without deleting appdata. Do not assume that backing up the NAS pool captures configuration or virtual disks on a separate Linux host.
 
 Set `MEDIA_SERVER_TYPE=emby` or `jellyfin`, a `MEDIA_SERVER_URL` reachable from the Linux container, and the dedicated administrative `MEDIA_SERVER_API_KEY` from that same provider. A CORE jail's address or an external media-server host can be used if reachable; `localhost` refers to Watch Party's own container. Remove retired provider-specific URL/key environment names.
 

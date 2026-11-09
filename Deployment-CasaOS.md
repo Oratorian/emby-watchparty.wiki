@@ -15,7 +15,7 @@ Choose a persistent app directory, normally `/DATA/AppData/emby-watchparty`, or 
 | `config.json` | `/app/config.json`, required writable file |
 | `logs/` | `/app/logs`, optional |
 
-For a fresh installation, create `config.json` containing `{}` only if it does not already exist. Do not create an empty file with `touch`, and do not allow the file path to become a directory. An upgrade must retain its existing `config.json`, data, and avatars.
+With the container stopped, create `config.json` containing `{}` only if it is missing or a zero-byte regular file. Use the [guarded preparation command](Deployment-Docker-Compose#create-the-installation) at the actual app-directory host path. Do not create an empty file with `touch`, and do not allow the config path to become a directory. Correct a file/directory mismatch before recreating the container. An upgrade must retain every nonempty config, data, and avatars; do not delete appdata to repair a mount.
 
 Keep the supplied `WATCH_PARTY_BIND=0.0.0.0`, `WATCH_PARTY_PORT=5000`, container target port `5000`, and one-worker command. Change only CasaOS's published host port if another service occupies it.
 

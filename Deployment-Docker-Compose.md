@@ -14,16 +14,22 @@ For an existing installation, follow [Migration to 3.0](Migration-to-3.0) first.
 
 ## Create the installation
 
-For a fresh installation, create a private directory and prepare persistent storage:
+For a fresh installation, create a private directory and prepare persistent storage
+on the Docker host with the container stopped. This also repairs a zero-byte
+`config.json` placeholder without changing a nonempty config:
 
 ```sh
 mkdir -p data images/avatars logs
-if [ ! -e config.json ]; then
+if [ -e config.json ] && [ ! -f config.json ]; then
+  printf '%s\n' 'config.json must be a file; correct the host path before starting.' >&2
+  exit 1
+fi
+if [ ! -e config.json ] || [ ! -s config.json ]; then
   printf '%s\n' '{}' > config.json
 fi
 ```
 
-`config.json` must be a writable **file containing valid JSON**, not an empty file or directory. Do not use `touch`: an empty file is invalid JSON, so startup attempts to copy it to `config.json.corrupt-<timestamp>` and loads defaults. The original remains until a later settings save. On an upgrade, retain the existing file and its settings.
+`config.json` must be a writable **file containing valid JSON**, not an empty file or directory. Do not use `touch`: it creates a zero-byte file rather than `{}`. The guarded command initializes only a missing or zero-byte regular file. On an upgrade, retain every nonempty config and its settings. If Docker already created a directory at the config path, inspect and preserve its contents before correcting that specific path and recreating the container. Do not delete appdata to repair a mount mismatch.
 
 Save this as `docker-compose.yml`, replacing the image tag as explained above:
 

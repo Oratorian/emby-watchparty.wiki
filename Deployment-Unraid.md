@@ -52,7 +52,27 @@ Remove retired `EMBY_SERVER_URL`, `EMBY_API_KEY`, `JELLYFIN_SERVER_URL`, and `JE
 | `/mnt/user/appdata/emby-watchparty-3/config.json` | `/app/config.json` | Read/write **file**, required |
 | `/mnt/user/appdata/emby-watchparty-3/logs` | `/app/logs` | Read/write, optional file logs |
 
-Create the directories before applying the template. For a new installation only, create `config.json` containing `{}` if the path does not exist. Do not use `touch`, which creates invalid empty JSON. If the path is already a directory, stop and correct the mapping before starting; do not delete an existing configuration or backup.
+Create the directories before applying the template. With the container stopped,
+initialize only a missing or zero-byte `config.json` file with `{}`:
+
+```sh
+config=/mnt/user/appdata/emby-watchparty-3/config.json
+if [ -e "$config" ] && [ ! -f "$config" ]; then
+  printf '%s\n' 'config.json must be a file; correct the host path before starting.' >&2
+  exit 1
+fi
+if [ ! -e "$config" ] || [ ! -s "$config" ]; then
+  printf '%s\n' '{}' > "$config"
+fi
+```
+
+Use the actual host path from your saved template, including the separate 2.x path
+if that is the installed template. Preserve every nonempty config. Do not use
+`touch`, which creates invalid empty JSON. If the path is already a directory,
+inspect and preserve its contents before correcting that specific mapping and
+recreating the container from the template. Do not delete the appdata directory,
+an existing configuration or a backup. Restarting the old container alone does
+not correct a file/directory mount mismatch.
 
 The 3.x defaults are separate from 2.x so both can coexist. Never share live config or avatar storage. For a deliberate migration, copy a stopped 2.x backup, including its existing `avatars` directory, into the separate 3.x paths. Keep the original installation for rollback.
 

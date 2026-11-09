@@ -21,7 +21,7 @@ Create dedicated app storage before opening the installer. Replace `POOL` below 
 | `/mnt/POOL/emby-watchparty/config.json` | `/app/config.json` |
 | `/mnt/POOL/emby-watchparty/logs` | `/app/logs`, optional |
 
-The first three mounts are required and writable. `config.json` must be a **file containing valid JSON**. For a new installation, create it with `{}` only if it does not exist; do not use `touch`. For an upgrade, keep the old file and every stored setting. Confirm dataset permissions match the container's actual running user; do not assume another app's UID/GID applies.
+The first three mounts are required and writable. `config.json` must be a **file containing valid JSON**. With the container stopped, initialize it with `{}` only if it is missing or a zero-byte regular file; use the [guarded preparation command](Deployment-Docker-Compose#create-the-installation) at the actual dataset path. Do not use `touch` or accept a directory at the config path. For an upgrade, preserve every nonempty config and stored setting. Correct a mount mismatch before recreating the container without deleting appdata. Confirm dataset permissions match the container's actual running user; do not assume another app's UID/GID applies.
 
 ## Install via YAML
 
